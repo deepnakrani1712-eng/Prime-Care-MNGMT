@@ -257,3 +257,30 @@ export const insertPaymentLedgerSchema = z.object({
 
 export type InsertPaymentLedger = z.infer<typeof insertPaymentLedgerSchema>;
 
+// Lead Schema
+export interface Lead {
+  id: string;
+  name: string;
+  phone: string | null;
+  status: "hot" | "warm" | "cold" | "lost" | "converted";
+  source: string;
+  notes: string | null;
+  createdAt: string;
+  convertedPatientId: string | null;
+}
+
+export const insertLeadSchema = z.object({
+  name: z.string().min(1, "Lead name is required"),
+  phone: z.string().optional().nullable().or(z.literal(""))
+    .refine((val) => !val || /^\d{10}$/.test(val), {
+      message: "Phone number must be exactly 10 digits",
+    }),
+  status: z.enum(["hot", "warm", "cold", "lost", "converted"]).default("warm"),
+  source: z.string().min(1, "Lead source is required").default("other"),
+  notes: z.string().optional().nullable().default(""),
+  convertedPatientId: z.string().optional().nullable().default(null),
+});
+
+export type InsertLead = z.infer<typeof insertLeadSchema>;
+
+

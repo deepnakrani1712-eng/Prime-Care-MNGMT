@@ -17,6 +17,8 @@ import {
   type InsertAppointment,
   type PaymentLedger,
   type InsertPaymentLedger,
+  type Lead,
+  type InsertLead,
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { Pool } from "pg";
@@ -90,6 +92,15 @@ export interface IStorage {
   // Payment Ledger
   getPaymentLedgers(): Promise<PaymentLedger[]>;
   createPaymentLedgerEntry(payment: InsertPaymentLedger): Promise<PaymentLedger>;
+  getPatientsPaginated(limit: number, offset: number): Promise<{ data: Patient[]; total: number }>;
+
+  // Leads
+  getLeads(): Promise<Lead[]>;
+  getLeadsPaginated(limit: number, offset: number): Promise<{ data: Lead[]; total: number }>;
+  getLead(id: string): Promise<Lead | undefined>;
+  createLead(lead: InsertLead): Promise<Lead>;
+  updateLead(id: string, lead: InsertLead): Promise<Lead | undefined>;
+  deleteLead(id: string): Promise<boolean>;
 
   // Users/Auth
   // Authentication removed
@@ -170,7 +181,29 @@ type DbPaymentLedgerRow = {
   payment_mode: string;
 };
 
+type DbLeadRow = {
+  id: string | number;
+  name: string;
+  phone: string | null;
+  status: string;
+  source: string;
+  notes: string | null;
+  created_at: string;
+  converted_patient_id: string | number | null;
+};
+
 const createTableStatements = [
+  `CREATE TABLE IF NOT EXISTS leads (
+    id UUID PRIMARY KEY,
+    name TEXT NOT NULL,
+    phone TEXT,
+    status TEXT NOT NULL DEFAULT 'warm',
+    source TEXT NOT NULL DEFAULT 'other',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    converted_patient_id TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS leads_converted_patient_idx ON leads(converted_patient_id)`,
   `CREATE TABLE IF NOT EXISTS patients (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL,
@@ -306,7 +339,7 @@ class DataCache {
   }
 }
 
-type EntityTable = "patients" | "visits" | "medicines" | "treatments" | "bills" | "expenses" | "appointments" | "payment_ledger";
+type EntityTable = "patients" | "visits" | "medicines" | "treatments" | "bills" | "expenses" | "appointments" | "payment_ledger" | "leads";
 type IdMode = "numeric" | "text";
 
 async function getColumnDataType(table: string, column: string): Promise<string | undefined> {
@@ -320,7 +353,7 @@ async function getColumnDataType(table: string, column: string): Promise<string 
 }
 
 async function detectIdModes(): Promise<Record<EntityTable, IdMode>> {
-  const tables: EntityTable[] = ["patients", "visits", "medicines", "treatments", "bills", "expenses", "appointments", "payment_ledger"];
+  const tables: EntityTable[] = ["patients", "visits", "medicines", "treatments", "bills", "expenses", "appointments", "payment_ledger", "leads"];
   const entries = await Promise.all(
     tables.map(async (table) => {
       const dataType = await getColumnDataType(table, "id");
@@ -436,6 +469,17 @@ const mapPaymentLedger = (row: DbPaymentLedgerRow): PaymentLedger => ({
   paymentMode: (row.payment_mode || "Cash") as "Cash" | "Online",
 });
 
+const mapLead = (row: DbLeadRow): Lead => ({
+  id: normalizeId(row.id),
+  name: row.name,
+  phone: row.phone,
+  status: row.status as "hot" | "warm" | "cold" | "lost" | "converted",
+  source: row.source,
+  notes: row.notes,
+  createdAt: row.created_at,
+  convertedPatientId: row.converted_patient_id ? normalizeId(row.converted_patient_id) : null,
+});
+
 export class PostgresStorage implements IStorage {
   private ready: Promise<void>;
   private idModes: Record<EntityTable, IdMode> = {
@@ -447,6 +491,7 @@ export class PostgresStorage implements IStorage {
     expenses: "text",
     appointments: "text",
     payment_ledger: "text",
+    leads: "text",
   };
   private cache = new DataCache(5_000);
 
@@ -1612,6 +1657,116 @@ export class PostgresStorage implements IStorage {
 
     this.cache.invalidate("payment_ledgers");
     return ledger;
+  }
+
+  // Leads
+  async getLeads(): Promise<Lead[]> {
+    await this.waitForReady();
+    const cached = this.cache.get<Lead[]>("leads");
+    if (cached) {
+      return cached;
+    }
+    const { rows } = await pool.query<DbLeadRow>(
+      "SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads ORDER BY created_at DESC"
+    );
+    const leads = rows.map(mapLead);
+    this.cache.set("leads", leads);
+    return leads;
+  }
+
+  async getLeadsPaginated(
+    limit: number = 50,
+    offset: number = 0
+  ): Promise<{ data: Lead[]; total: number }> {
+    await this.waitForReady();
+    const { rows: countResult } = await pool.query<{ count: string }>(
+      "SELECT COUNT(*) as count FROM leads"
+    );
+    const total = parseInt(countResult[0]?.count || "0", 10);
+
+    const { rows } = await pool.query<DbLeadRow>(
+      `SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads 
+       ORDER BY created_at DESC 
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+    const data = rows.map(mapLead);
+    return { data, total };
+  }
+
+  async getLead(id: string): Promise<Lead | undefined> {
+    await this.waitForReady();
+    const normalizedId = normalizeId(id);
+    const cacheKey = `lead:${normalizedId}`;
+    const cached = this.cache.get<Lead>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const dbId = this.convertId("leads", id);
+    const { rows } = await pool.query<DbLeadRow>(
+      "SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads WHERE id = $1",
+      [dbId]
+    );
+    const lead = rows[0] ? mapLead(rows[0]) : undefined;
+    if (lead) {
+      this.cache.set(cacheKey, lead);
+    }
+    return lead;
+  }
+
+  async createLead(insertLead: InsertLead): Promise<Lead> {
+    await this.waitForReady();
+    const useNumericId = this.usesNumericId("leads");
+    const query = useNumericId
+      ? `INSERT INTO leads (name, phone, status, source, notes, created_at, converted_patient_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`
+      : `INSERT INTO leads (id, name, phone, status, source, notes, created_at, converted_patient_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`;
+
+    const createdAt = new Date().toISOString();
+    const dbPatientId = insertLead.convertedPatientId ? this.convertId("patients", insertLead.convertedPatientId) : null;
+    const params = useNumericId
+      ? [insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", createdAt, dbPatientId]
+      : [randomUUID(), insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", createdAt, dbPatientId];
+
+    const { rows } = await pool.query<DbLeadRow>(query, params);
+    const lead = mapLead(rows[0]);
+    this.cache.invalidate("leads");
+    return lead;
+  }
+
+  async updateLead(id: string, insertLead: InsertLead): Promise<Lead | undefined> {
+    await this.waitForReady();
+    const dbId = this.convertId("leads", id);
+    const dbPatientId = insertLead.convertedPatientId ? this.convertId("patients", insertLead.convertedPatientId) : null;
+
+    const { rows } = await pool.query<DbLeadRow>(
+      `UPDATE leads
+       SET name = $1, phone = $2, status = $3, source = $4, notes = $5, converted_patient_id = $6
+       WHERE id = $7
+       RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`,
+      [insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", dbPatientId, dbId]
+    );
+    const lead = rows[0] ? mapLead(rows[0]) : undefined;
+    if (lead) {
+      this.cache.invalidate("leads");
+      this.cache.invalidate(`lead:${normalizeId(id)}`);
+    }
+    return lead;
+  }
+
+  async deleteLead(id: string): Promise<boolean> {
+    await this.waitForReady();
+    const dbId = this.convertId("leads", id);
+    const result = await pool.query("DELETE FROM leads WHERE id = $1", [dbId]);
+    const success = (result.rowCount ?? 0) > 0;
+    if (success) {
+      this.cache.invalidate("leads");
+      this.cache.invalidate(`lead:${normalizeId(id)}`);
+    }
+    return success;
   }
 
   // Users/Auth

@@ -18,6 +18,7 @@ import AppointmentMaster from "@/pages/appointment-master";
 import Reports from "@/pages/reports";
 import AuthPage from "@/pages/auth-page";
 import NotFound from "@/pages/not-found";
+import CRM from "@/pages/crm";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { Loader2 } from "lucide-react";
 
@@ -53,6 +54,7 @@ function Router() {
       <ProtectedRoute path="/expenses" component={Expenses} />
       <ProtectedRoute path="/appointments" component={AppointmentMaster} />
       <ProtectedRoute path="/reports" component={Reports} />
+      <ProtectedRoute path="/crm" component={CRM} />
       <Route component={NotFound} />
     </Switch>
   );

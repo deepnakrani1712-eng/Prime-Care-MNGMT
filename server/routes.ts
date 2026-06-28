@@ -11,6 +11,7 @@ import {
   paymentAdjustmentSchema,
   insertAppointmentSchema,
   paginationSchema,
+  insertLeadSchema,
   // registerSchema, loginSchema removed with auth
 } from "@shared/schema";
 import { z } from "zod";
@@ -631,6 +632,109 @@ export async function registerRoutes(
       res.json(ledgers);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch payment ledgers" });
+    }
+  });
+
+  // ==================== LEADS (CRM) ====================
+
+  app.get("/api/leads", async (req, res) => {
+    try {
+      const { limit, offset } = paginationSchema.parse(req.query);
+      const { data, total } = await storage.getLeadsPaginated(limit, offset);
+      res.json({ data, total, limit, offset });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      res.status(500).json({ error: "Failed to fetch leads" });
+    }
+  });
+
+  app.get("/api/leads/:id", async (req, res) => {
+    try {
+      const lead = await storage.getLead(req.params.id);
+      if (!lead) {
+        return res.status(404).json({ error: "Lead not found" });
+      }
+      res.json(lead);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch lead" });
+    }
+  });
+
+  app.post("/api/leads", async (req, res) => {
+    try {
+      const validated = insertLeadSchema.parse(req.body);
+      const lead = await storage.createLead(validated);
+      res.status(201).json(lead);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      res.status(500).json({ error: "Failed to create lead" });
+    }
+  });
+
+  app.patch("/api/leads/:id", async (req, res) => {
+    try {
+      const validated = insertLeadSchema.parse(req.body);
+      const lead = await storage.updateLead(req.params.id, validated);
+      if (!lead) {
+        return res.status(404).json({ error: "Lead not found" });
+      }
+      res.json(lead);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      res.status(500).json({ error: "Failed to update lead" });
+    }
+  });
+
+  app.delete("/api/leads/:id", async (req, res) => {
+    try {
+      const deleted = await storage.deleteLead(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Lead not found" });
+      }
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ error: "Failed to delete lead" });
+    }
+  });
+
+  app.post("/api/leads/:id/convert", async (req, res) => {
+    try {
+      const lead = await storage.getLead(req.params.id);
+      if (!lead) {
+        return res.status(404).json({ error: "Lead not found" });
+      }
+      
+      if (lead.status === "converted") {
+        return res.status(400).json({ error: "Lead is already converted" });
+      }
+
+      // Create Patient in DB
+      const patient = await storage.createPatient({
+        name: lead.name,
+        phone: lead.phone || "",
+        registrationDate: new Date().toISOString().split("T")[0],
+      });
+
+      // Update Lead status and reference
+      const updatedLead = await storage.updateLead(lead.id, {
+        name: lead.name,
+        phone: lead.phone,
+        status: "converted",
+        source: lead.source,
+        notes: lead.notes || "",
+        convertedPatientId: patient.id,
+      });
+
+      res.json({ lead: updatedLead, patient });
+    } catch (error) {
+      console.error("Error converting lead:", error);
+      res.status(500).json({ error: "Failed to convert lead" });
     }
   });
 

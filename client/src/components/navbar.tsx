@@ -14,7 +14,8 @@ import {
   Calendar,
   Database,
   ChevronDown,
-  LogOut
+  LogOut,
+  Users
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
@@ -34,6 +35,7 @@ const navItems = [
   { path: "/billing", label: "Create Bill", icon: Receipt },
   { path: "/bills", label: "View Bills", icon: Receipt },
   { path: "/expenses", label: "Expenses", icon: Wallet },
+  { path: "/crm", label: "CRM", icon: Users },
   {
     label: "Masters",
     icon: Database,

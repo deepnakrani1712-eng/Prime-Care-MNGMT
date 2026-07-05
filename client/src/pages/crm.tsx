@@ -20,6 +20,7 @@ import {
   FileText,
   Calendar,
   ExternalLink,
+  MessageCircle,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -90,6 +91,84 @@ export default function CRM() {
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [deletingLead, setDeletingLead] = useState<Lead | null>(null);
   const [convertingLead, setConvertingLead] = useState<Lead | null>(null);
+  const [reminderLead, setReminderLead] = useState<Lead | null>(null);
+  const [reminderDate, setReminderDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [reminderTime, setReminderTime] = useState("");
+
+  const sendWhatsAppReminder = () => {
+    if (!reminderLead) return;
+
+    let dateStr = "";
+    try {
+      dateStr = format(new Date(reminderDate), "d MMMM yyyy");
+    } catch (e) {
+      dateStr = reminderDate;
+    }
+
+    // Convert 24h time to 12h AM/PM
+    let timeStr = reminderTime;
+    try {
+      const [hours, minutes] = reminderTime.split(':');
+      const hour = parseInt(hours, 10);
+      const ampm = hour >= 12 ? 'PM' : 'AM';
+      const hour12 = hour % 12 || 12;
+      timeStr = `${hour12}:${minutes} ${ampm}`;
+    } catch (e) {
+      console.error("Time parsing error", e);
+    }
+
+    const message = `Hello ${reminderLead.name},
+
+This is a friendly reminder for your upcoming appointment scheduled on ${dateStr} at ${timeStr} at Primecare Skin & Health.
+
+Please arrive 10 minutes early. We look forward to seeing you!
+
+Warm regards,
+Primecare Skin & Health`;
+
+    const encodedMessage = encodeURIComponent(message);
+    let phone = (reminderLead.phone || '').replace(/\D/g, '');
+    if (phone.length === 10) {
+      phone = '91' + phone;
+    }
+    const whatsappUrl = `https://wa.me/${phone}?text=${encodedMessage}`;
+    window.open(whatsappUrl, '_blank');
+    setReminderLead(null);
+  };
+
+  const getPreviewMessage = () => {
+    if (!reminderLead) return "";
+    let dateStr = "";
+    try {
+      dateStr = format(new Date(reminderDate), "d MMMM yyyy");
+    } catch (e) {
+      dateStr = reminderDate;
+    }
+
+    let timeStr = reminderTime;
+    if (reminderTime) {
+      try {
+        const [hours, minutes] = reminderTime.split(':');
+        const hour = parseInt(hours, 10);
+        const ampm = hour >= 12 ? 'PM' : 'AM';
+        const hour12 = hour % 12 || 12;
+        timeStr = `${hour12}:${minutes} ${ampm}`;
+      } catch (e) {
+        // fallback
+      }
+    } else {
+      timeStr = "[Time]";
+    }
+
+    return `Hello ${reminderLead.name},
+
+This is a friendly reminder for your upcoming appointment scheduled on ${dateStr} at ${timeStr} at Primecare Skin & Health.
+
+Please arrive 10 minutes early. We look forward to seeing you!
+
+Warm regards,
+Primecare Skin & Health`;
+  };
 
   // Fetch leads
   const { data: leadsResponse, isLoading } = useQuery({
@@ -539,6 +618,20 @@ export default function CRM() {
                         <Button
                           size="icon"
                           variant="ghost"
+                          className="h-8 w-8 text-green-600 hover:text-green-700 hover:bg-green-50"
+                          title="Send WhatsApp Reminder"
+                          disabled={!lead.phone}
+                          onClick={() => {
+                            setReminderLead(lead);
+                            setReminderDate(format(new Date(), "yyyy-MM-dd"));
+                            setReminderTime("");
+                          }}
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
                           className="h-8 w-8 text-muted-foreground hover:text-primary"
                           onClick={() => openEditDialog(lead)}
                         >
@@ -762,6 +855,70 @@ export default function CRM() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* WhatsApp Reminder Dialog */}
+      <Dialog open={reminderLead !== null} onOpenChange={(open) => !open && setReminderLead(null)}>
+        <DialogContent className="sm:max-w-[500px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-green-600">
+              <MessageCircle className="w-5 h-5 text-green-500 fill-green-500/10" />
+              Send Appointment Reminder
+            </DialogTitle>
+            <DialogDescription>
+              Set the scheduled date and time to generate a WhatsApp reminder for <strong>{reminderLead?.name}</strong>.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 pt-2">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Date
+                </label>
+                <Input
+                  type="date"
+                  value={reminderDate}
+                  onChange={(e) => setReminderDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Time
+                </label>
+                <Input
+                  type="time"
+                  value={reminderTime}
+                  onChange={(e) => setReminderTime(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                Message Preview
+              </label>
+              <div className="bg-muted/60 border rounded-lg p-3.5 text-sm whitespace-pre-wrap text-foreground font-mono leading-relaxed max-h-[220px] overflow-y-auto">
+                {getPreviewMessage()}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="pt-4">
+            <Button type="button" variant="outline" onClick={() => setReminderLead(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              className="bg-green-600 text-white hover:bg-green-700 gap-1.5"
+              disabled={!reminderTime}
+              onClick={sendWhatsAppReminder}
+            >
+              <MessageCircle className="w-4 h-4" />
+              Send via WhatsApp
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

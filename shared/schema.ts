@@ -4,14 +4,25 @@ import { z } from "zod";
 export interface User {
   id: string;
   username: string;
+  role: "admin" | "marketing";
   createdAt: string;
 }
 
-export const registerSchema = z.object({
+export const insertUserSchema = z.object({
   username: z.string().min(3, "Username must be at least 3 characters").max(50),
   password: z.string().min(6, "Password must be at least 6 characters"),
+  role: z.enum(["admin", "marketing"]).default("marketing"),
 });
+export type InsertUser = z.infer<typeof insertUserSchema>;
 
+export const updateUserSchema = z.object({
+  username: z.string().min(3, "Username must be at least 3 characters").max(50).optional(),
+  password: z.string().min(6, "Password must be at least 6 characters").optional(),
+  role: z.enum(["admin", "marketing"]).optional(),
+});
+export type UpdateUser = z.infer<typeof updateUserSchema>;
+
+export const registerSchema = insertUserSchema;
 export type RegisterInput = z.infer<typeof registerSchema>;
 
 export const loginSchema = z.object({

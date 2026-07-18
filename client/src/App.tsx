@@ -19,10 +19,11 @@ import Reports from "@/pages/reports";
 import AuthPage from "@/pages/auth-page";
 import NotFound from "@/pages/not-found";
 import CRM from "@/pages/crm";
+import UsersManager from "@/pages/users";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { Loader2 } from "lucide-react";
 
-function ProtectedRoute(props: { component: React.ComponentType<any>, path?: string }) {
+function ProtectedRoute(props: { component: React.ComponentType<any>, path?: string, allowedRoles?: string[] }) {
   const { user, isLoading } = useAuth();
 
   if (isLoading) {
@@ -37,6 +38,13 @@ function ProtectedRoute(props: { component: React.ComponentType<any>, path?: str
     return <Redirect to="/auth" />;
   }
 
+  if (props.allowedRoles && !props.allowedRoles.includes(user.role)) {
+    if (user.role === "marketing") {
+      return <Redirect to="/crm" />;
+    }
+    return <Redirect to="/" />;
+  }
+
   return <Route path={props.path} component={props.component} />;
 }
 
@@ -44,17 +52,18 @@ function Router() {
   return (
     <Switch>
       <Route path="/auth" component={AuthPage} />
-      <ProtectedRoute path="/" component={Dashboard} />
-      <ProtectedRoute path="/registration" component={Registration} />
-      <ProtectedRoute path="/patient/:id" component={PatientDetails} />
-      <ProtectedRoute path="/billing" component={BillingCreate} />
-      <ProtectedRoute path="/bills" component={BillingManage} />
-      <ProtectedRoute path="/medicines" component={Medicines} />
-      <ProtectedRoute path="/treatments" component={Treatments} />
-      <ProtectedRoute path="/expenses" component={Expenses} />
-      <ProtectedRoute path="/appointments" component={AppointmentMaster} />
-      <ProtectedRoute path="/reports" component={Reports} />
-      <ProtectedRoute path="/crm" component={CRM} />
+      <ProtectedRoute path="/" component={Dashboard} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/registration" component={Registration} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/patient/:id" component={PatientDetails} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/billing" component={BillingCreate} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/bills" component={BillingManage} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/medicines" component={Medicines} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/treatments" component={Treatments} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/expenses" component={Expenses} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/appointments" component={AppointmentMaster} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/reports" component={Reports} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/users" component={UsersManager} allowedRoles={["admin"]} />
+      <ProtectedRoute path="/crm" component={CRM} allowedRoles={["admin", "marketing"]} />
       <Route component={NotFound} />
     </Switch>
   );

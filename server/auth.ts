@@ -4,22 +4,35 @@ import { Express } from "express";
 import session from "express-session";
 import createMemoryStore from "memorystore";
 import { User, registerSchema } from "@shared/schema";
+import { storage } from "./storage";
+import { compare } from "bcrypt";
 
 // Helper to compare strings safely if we were using a real DB, 
 // for now we match against env vars as requested.
 // In a real app, use bcrypt.compare
-function verifyCredentials(username: string, password: string): User | null {
+async function verifyCredentials(username: string, password: string): Promise<User | null> {
     const adminUser = process.env.ADMIN_USERNAME || "Admin";
     const adminPass = process.env.ADMIN_PASSWORD || "Dr.Admin";
 
+    // 1. Check against the .env admin user
     if (username === adminUser && password === adminPass) {
         return {
             id: "1",
             username: adminUser,
+            role: "admin",
             createdAt: new Date().toISOString(),
         };
     }
-    return null;
+
+    // 2. Check against the database
+    const dbUser = await storage.getUserByUsername(username);
+    if (!dbUser) return null;
+
+    const isValid = await compare(password, dbUser.passwordHash);
+    if (!isValid) return null;
+
+    const { passwordHash, ...userWithoutPassword } = dbUser;
+    return userWithoutPassword;
 }
 
 export function setupAuth(app: Express) {
@@ -48,7 +61,7 @@ export function setupAuth(app: Express) {
     passport.use(
         new LocalStrategy(async (username, password, done) => {
             try {
-                const user = verifyCredentials(username, password);
+                const user = await verifyCredentials(username, password);
                 if (!user) {
                     return done(null, false, { message: "Invalid username or password" });
                 }
@@ -63,14 +76,22 @@ export function setupAuth(app: Express) {
         done(null, (user as User).id);
     });
 
-    passport.deserializeUser((id, done) => {
-        // In a real app we would look up by ID. 
-        // Here we just return the admin user object if ID matches.
-        if (id === "1") {
-            const adminUser = process.env.ADMIN_USERNAME || "admin";
-            done(null, { id: "1", username: adminUser } as User);
-        } else {
-            done(null, false);
+    passport.deserializeUser(async (id: string, done) => {
+        try {
+            // First check for our built-in admin fallback
+            if (id === "1") {
+                const adminUser = process.env.ADMIN_USERNAME || "Admin";
+                return done(null, { id: "1", username: adminUser, role: "admin" } as User);
+            }
+            
+            // Look up in database
+            const user = await storage.getUserById(id);
+            if (user) {
+                return done(null, user);
+            }
+            return done(null, false);
+        } catch (err) {
+            return done(err);
         }
     });
 

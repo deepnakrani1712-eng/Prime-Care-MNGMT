@@ -12,8 +12,10 @@ import {
   insertAppointmentSchema,
   paginationSchema,
   insertLeadSchema,
-  // registerSchema, loginSchema removed with auth
+  insertUserSchema,
+  updateUserSchema,
 } from "@shared/schema";
+import { hash } from "bcrypt";
 import { z } from "zod";
 
 import { ensureAuthenticated } from "./auth";
@@ -25,6 +27,78 @@ export async function registerRoutes(
   // Protect all API routes registered below
   // Note: /api/login and /api/logout are registered in setupAuth() before this function
   app.use("/api", ensureAuthenticated);
+
+  // Helper middleware to check for admin role
+  const ensureAdmin = (req: any, res: any, next: any) => {
+    if (req.user && req.user.role === "admin") {
+      return next();
+    }
+    return res.status(403).json({ error: "Forbidden: Admins only" });
+  };
+
+  // ==================== USERS ====================
+  app.get("/api/users", ensureAdmin, async (req, res) => {
+    try {
+      const users = await storage.getUsers();
+      res.json(users);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch users" });
+    }
+  });
+
+  app.post("/api/users", ensureAdmin, async (req, res) => {
+    try {
+      const data = insertUserSchema.parse(req.body);
+      
+      const existingUser = await storage.getUserByUsername(data.username);
+      if (existingUser) {
+        return res.status(400).json({ error: "Username already exists" });
+      }
+
+      const passwordHash = await hash(data.password, 10);
+      const user = await storage.createUser({ ...data, passwordHash });
+      res.json(user);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      res.status(500).json({ error: "Failed to create user" });
+    }
+  });
+
+  app.put("/api/users/:id", ensureAdmin, async (req, res) => {
+    try {
+      const data = updateUserSchema.parse(req.body);
+      
+      let passwordHash: string | undefined;
+      if (data.password) {
+        passwordHash = await hash(data.password, 10);
+      }
+
+      const user = await storage.updateUser(req.params.id, { ...data, passwordHash });
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+      res.json(user);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: error.errors });
+      }
+      res.status(500).json({ error: "Failed to update user" });
+    }
+  });
+
+  app.delete("/api/users/:id", ensureAdmin, async (req, res) => {
+    try {
+      const success = await storage.deleteUser(req.params.id);
+      if (!success) {
+        return res.status(404).json({ error: "User not found" });
+      }
+      res.status(204).end();
+    } catch (error) {
+      res.status(500).json({ error: "Failed to delete user" });
+    }
+  });
 
   // ==================== PATIENTS ====================
 

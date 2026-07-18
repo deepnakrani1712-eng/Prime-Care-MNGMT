@@ -19,6 +19,9 @@ import {
   type InsertPaymentLedger,
   type Lead,
   type InsertLead,
+  type User,
+  type InsertUser,
+  type UpdateUser,
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { Pool } from "pg";
@@ -103,10 +106,21 @@ export interface IStorage {
   deleteLead(id: string): Promise<boolean>;
 
   // Users/Auth
-  // Authentication removed
+  getUsers(): Promise<User[]>;
+  getUserById(id: string): Promise<User | undefined>;
+  getUserByUsername(username: string): Promise<User | undefined>;
+  createUser(user: InsertUser & { passwordHash?: string }): Promise<User>;
+  updateUser(id: string, user: UpdateUser & { passwordHash?: string }): Promise<User | undefined>;
+  deleteUser(id: string): Promise<boolean>;
 }
 
-// User table and auth-related types removed
+type DbUserRow = {
+  id: string | number;
+  username: string;
+  password_hash: string;
+  role: string;
+  created_at: string;
+};
 
 type DbPatientRow = {
   id: string | number;
@@ -193,6 +207,13 @@ type DbLeadRow = {
 };
 
 const createTableStatements = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id UUID PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'marketing',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS leads (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL,
@@ -339,7 +360,7 @@ class DataCache {
   }
 }
 
-type EntityTable = "patients" | "visits" | "medicines" | "treatments" | "bills" | "expenses" | "appointments" | "payment_ledger" | "leads";
+type EntityTable = "patients" | "visits" | "medicines" | "treatments" | "bills" | "expenses" | "appointments" | "payment_ledger" | "leads" | "users";
 type IdMode = "numeric" | "text";
 
 async function getColumnDataType(table: string, column: string): Promise<string | undefined> {
@@ -353,7 +374,7 @@ async function getColumnDataType(table: string, column: string): Promise<string 
 }
 
 async function detectIdModes(): Promise<Record<EntityTable, IdMode>> {
-  const tables: EntityTable[] = ["patients", "visits", "medicines", "treatments", "bills", "expenses", "appointments", "payment_ledger", "leads"];
+  const tables: EntityTable[] = ["patients", "visits", "medicines", "treatments", "bills", "expenses", "appointments", "payment_ledger", "leads", "users"];
   const entries = await Promise.all(
     tables.map(async (table) => {
       const dataType = await getColumnDataType(table, "id");
@@ -366,7 +387,12 @@ async function detectIdModes(): Promise<Record<EntityTable, IdMode>> {
 
 const normalizeId = (value: string | number): string => value.toString();
 
-// mapUser removed
+const mapUser = (row: DbUserRow): User => ({
+  id: normalizeId(row.id),
+  username: row.username,
+  role: (row.role || "marketing") as "admin" | "marketing",
+  createdAt: row.created_at,
+});
 
 const mapPatient = (row: DbPatientRow): Patient => ({
   id: normalizeId(row.id),
@@ -492,6 +518,7 @@ export class PostgresStorage implements IStorage {
     appointments: "text",
     payment_ledger: "text",
     leads: "text",
+    users: "text",
   };
   private cache = new DataCache(5_000);
 
@@ -1770,7 +1797,91 @@ export class PostgresStorage implements IStorage {
   }
 
   // Users/Auth
-  // Authentication methods removed
+  async getUsers(): Promise<User[]> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbUserRow>(
+      "SELECT id, username, password_hash, role, created_at FROM users ORDER BY created_at DESC"
+    );
+    return rows.map(mapUser);
+  }
+
+  async getUserById(id: string): Promise<User | undefined> {
+    await this.waitForReady();
+    const dbId = this.convertId("users", id);
+    const { rows } = await pool.query<DbUserRow>(
+      "SELECT id, username, password_hash, role, created_at FROM users WHERE id = $1",
+      [dbId]
+    );
+    return rows[0] ? mapUser(rows[0]) : undefined;
+  }
+
+  async getUserByUsername(username: string): Promise<(User & { passwordHash: string }) | undefined> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbUserRow>(
+      "SELECT id, username, password_hash, role, created_at FROM users WHERE username = $1",
+      [username]
+    );
+    if (!rows[0]) return undefined;
+    const user = mapUser(rows[0]);
+    return { ...user, passwordHash: rows[0].password_hash };
+  }
+
+  async createUser(insertUser: InsertUser & { passwordHash?: string }): Promise<User> {
+    await this.waitForReady();
+    const id = randomUUID();
+    const { rows } = await pool.query<DbUserRow>(
+      `INSERT INTO users (id, username, password_hash, role)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, username, password_hash, role, created_at`,
+      [id, insertUser.username, insertUser.passwordHash || "", insertUser.role]
+    );
+    return mapUser(rows[0]);
+  }
+
+  async updateUser(id: string, insertUser: UpdateUser & { passwordHash?: string }): Promise<User | undefined> {
+    await this.waitForReady();
+    const dbId = this.convertId("users", id);
+    
+    const updates: string[] = [];
+    const values: any[] = [];
+    let paramCount = 1;
+    
+    if (insertUser.username) {
+      updates.push(`username = $${paramCount++}`);
+      values.push(insertUser.username);
+    }
+    if (insertUser.passwordHash) {
+      updates.push(`password_hash = $${paramCount++}`);
+      values.push(insertUser.passwordHash);
+    }
+    if (insertUser.role) {
+      updates.push(`role = $${paramCount++}`);
+      values.push(insertUser.role);
+    }
+    
+    if (updates.length === 0) {
+      return this.getUserById(id);
+    }
+    
+    values.push(dbId);
+    
+    const { rows } = await pool.query<DbUserRow>(
+      `UPDATE users
+       SET ${updates.join(", ")}
+       WHERE id = $${paramCount}
+       RETURNING id, username, password_hash, role, created_at`,
+      values
+    );
+    
+    return rows[0] ? mapUser(rows[0]) : undefined;
+  }
+
+  async deleteUser(id: string): Promise<boolean> {
+    await this.waitForReady();
+    const dbId = this.convertId("users", id);
+    const result = await pool.query("DELETE FROM users WHERE id = $1", [dbId]);
+    return (result.rowCount ?? 0) > 0;
+  }
 }
 
 export const storage = new PostgresStorage();

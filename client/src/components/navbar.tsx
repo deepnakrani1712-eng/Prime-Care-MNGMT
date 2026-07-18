@@ -29,22 +29,24 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 
 const navItems = [
-  { path: "/", label: "Dashboard", icon: LayoutDashboard },
-  { path: "/registration", label: "New Registration", icon: UserPlus },
-  { path: "/appointments", label: "Appointments", icon: Calendar },
-  { path: "/billing", label: "Create Bill", icon: Receipt },
-  { path: "/bills", label: "View Bills", icon: Receipt },
-  { path: "/expenses", label: "Expenses", icon: Wallet },
-  { path: "/crm", label: "CRM", icon: Users },
+  { path: "/", label: "Dashboard", icon: LayoutDashboard, allowedRoles: ["admin"] },
+  { path: "/registration", label: "New Registration", icon: UserPlus, allowedRoles: ["admin"] },
+  { path: "/appointments", label: "Appointments", icon: Calendar, allowedRoles: ["admin"] },
+  { path: "/billing", label: "Create Bill", icon: Receipt, allowedRoles: ["admin"] },
+  { path: "/bills", label: "View Bills", icon: Receipt, allowedRoles: ["admin"] },
+  { path: "/expenses", label: "Expenses", icon: Wallet, allowedRoles: ["admin"] },
+  { path: "/crm", label: "CRM", icon: Users, allowedRoles: ["admin", "marketing"] },
   {
     label: "Masters",
     icon: Database,
+    allowedRoles: ["admin"],
     children: [
       { path: "/medicines", label: "Medicine Master", icon: Pill },
       { path: "/treatments", label: "Treatment Master", icon: Stethoscope },
+      { path: "/users", label: "User Management", icon: Users },
     ]
   },
-  { path: "/reports", label: "Reports", icon: BarChart3 },
+  { path: "/reports", label: "Reports", icon: BarChart3, allowedRoles: ["admin"] },
 ];
 
 function NavDropdown({ item, isActive }: { item: any, isActive: boolean }) {
@@ -118,6 +120,8 @@ export function Navbar() {
 
           <div className="flex items-center gap-1 overflow-x-auto scrollbar-hide">
             {navItems.map((item, index) => {
+              if (item.allowedRoles && !item.allowedRoles.includes(user.role)) return null;
+
               if (item.children) {
                 const isActive = item.children.some(child => child.path === location);
                 return <NavDropdown key={index} item={item} isActive={isActive} />;

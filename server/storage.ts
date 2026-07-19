@@ -302,6 +302,16 @@ async function ensureTables(): Promise<void> {
   // Migration for new time column
   await pool.query("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS time TEXT DEFAULT ''");
 
+  // Migration for users table password to password_hash
+  try {
+    const { rows } = await pool.query("SELECT column_name FROM information_schema.columns WHERE table_name='users' AND column_name='password'");
+    if (rows.length > 0) {
+      await pool.query("ALTER TABLE users RENAME COLUMN password TO password_hash");
+    }
+  } catch (e) {
+    console.error("Migration error for users table:", e);
+  }
+
   // Migration for discount fields
   await pool.query("ALTER TABLE bills ADD COLUMN IF NOT EXISTS discount DOUBLE PRECISION DEFAULT 0");
   await pool.query("ALTER TABLE bills ADD COLUMN IF NOT EXISTS final_amount DOUBLE PRECISION DEFAULT 0");
@@ -1828,13 +1838,20 @@ export class PostgresStorage implements IStorage {
 
   async createUser(insertUser: InsertUser & { passwordHash?: string }): Promise<User> {
     await this.waitForReady();
-    const id = randomUUID();
-    const { rows } = await pool.query<DbUserRow>(
-      `INSERT INTO users (id, username, password_hash, role)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, username, password_hash, role, created_at`,
-      [id, insertUser.username, insertUser.passwordHash || "", insertUser.role]
-    );
+    const useNumericId = this.usesNumericId("users");
+    const query = useNumericId
+      ? `INSERT INTO users (username, password_hash, role)
+         VALUES ($1, $2, $3)
+         RETURNING id, username, password_hash, role, created_at`
+      : `INSERT INTO users (id, username, password_hash, role)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, username, password_hash, role, created_at`;
+    
+    const params = useNumericId
+      ? [insertUser.username, insertUser.passwordHash || "", insertUser.role]
+      : [randomUUID(), insertUser.username, insertUser.passwordHash || "", insertUser.role];
+
+    const { rows } = await pool.query<DbUserRow>(query, params);
     return mapUser(rows[0]);
   }
 

@@ -62,6 +62,7 @@ export async function registerRoutes(
       if (error instanceof z.ZodError) {
         return res.status(400).json({ error: error.errors });
       }
+      console.error("User creation error:", error);
       res.status(500).json({ error: "Failed to create user" });
     }
   });

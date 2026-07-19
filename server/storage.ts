@@ -302,6 +302,14 @@ async function ensureTables(): Promise<void> {
   // Migration for new time column
   await pool.query("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS time TEXT DEFAULT ''");
 
+  // Migration for missing columns in users table
+  try {
+    await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'marketing'");
+    await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()");
+  } catch (e) {
+    console.error("Migration error adding columns to users:", e);
+  }
+
   // Migration for users table password to password_hash
   try {
     const { rows } = await pool.query("SELECT column_name FROM information_schema.columns WHERE table_name='users' AND column_name='password'");

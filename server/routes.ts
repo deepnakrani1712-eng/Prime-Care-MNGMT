@@ -63,7 +63,10 @@ export async function registerRoutes(
         return res.status(400).json({ error: error.errors });
       }
       console.error("User creation error:", error);
-      res.status(500).json({ error: "Failed to create user" });
+      res.status(500).json({ 
+        error: "Failed to create user", 
+        details: error instanceof Error ? error.message : String(error) 
+      });
     }
   });
 

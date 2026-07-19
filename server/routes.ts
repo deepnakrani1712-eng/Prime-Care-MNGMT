@@ -28,16 +28,28 @@ export async function registerRoutes(
   // Note: /api/login and /api/logout are registered in setupAuth() before this function
   app.use("/api", ensureAuthenticated);
 
-  // Helper middleware to check for admin role
-  const ensureAdmin = (req: any, res: any, next: any) => {
-    if (req.user && req.user.role === "admin") {
+  // Global Role-Based Access Control (RBAC) middleware
+  app.use("/api", (req: any, res: any, next: any) => {
+    if (!req.user) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    
+    // Admins can access everything
+    if (req.user.role === "admin") {
       return next();
     }
-    return res.status(403).json({ error: "Forbidden: Admins only" });
-  };
+    
+    // Marketing users can only access /api/leads endpoints
+    if (req.user.role === "marketing" && req.originalUrl.startsWith("/api/leads")) {
+      return next();
+    }
+    
+    // Forbid everything else
+    return res.status(403).json({ error: "Forbidden: Insufficient privileges" });
+  });
 
   // ==================== USERS ====================
-  app.get("/api/users", ensureAdmin, async (req, res) => {
+  app.get("/api/users", async (req, res) => {
     try {
       const users = await storage.getUsers();
       res.json(users);
@@ -46,7 +58,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/users", ensureAdmin, async (req, res) => {
+  app.post("/api/users", async (req, res) => {
     try {
       const data = insertUserSchema.parse(req.body);
       
@@ -70,7 +82,7 @@ export async function registerRoutes(
     }
   });
 
-  app.put("/api/users/:id", ensureAdmin, async (req, res) => {
+  app.put("/api/users/:id", async (req, res) => {
     try {
       const data = updateUserSchema.parse(req.body);
       
@@ -92,7 +104,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/users/:id", ensureAdmin, async (req, res) => {
+  app.delete("/api/users/:id", async (req, res) => {
     try {
       const success = await storage.deleteUser(req.params.id);
       if (!success) {

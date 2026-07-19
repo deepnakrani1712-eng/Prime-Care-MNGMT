@@ -312,6 +312,19 @@ async function ensureTables(): Promise<void> {
     console.error("Migration error for users table:", e);
   }
 
+  // Auto-sync sequence for users if it exists (fixes live db insert errors)
+  try {
+    await pool.query(`
+      SELECT setval(
+        pg_get_serial_sequence('users', 'id'), 
+        COALESCE((SELECT MAX(id)+1 FROM users), 1), 
+        false
+      );
+    `);
+  } catch (e) {
+    // Ignore error if users table does not have a serial sequence
+  }
+
   // Migration for discount fields
   await pool.query("ALTER TABLE bills ADD COLUMN IF NOT EXISTS discount DOUBLE PRECISION DEFAULT 0");
   await pool.query("ALTER TABLE bills ADD COLUMN IF NOT EXISTS final_amount DOUBLE PRECISION DEFAULT 0");

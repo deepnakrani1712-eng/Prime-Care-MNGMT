@@ -1,6 +1,7 @@
 import {
   type Patient,
   type InsertPatient,
+  type StoredPatientPhoto,
   type Visit,
   type InsertVisit,
   type Medicine,
@@ -45,6 +46,12 @@ export interface IStorage {
   createPatient(patient: InsertPatient): Promise<Patient>;
   updatePatient(id: string, patient: InsertPatient): Promise<Patient | undefined>;
   deletePatient(id: string): Promise<boolean>;
+
+  // Patient photos
+  getPatientPhotos(patientId: string): Promise<StoredPatientPhoto[]>;
+  getPatientPhoto(id: string): Promise<StoredPatientPhoto | undefined>;
+  createPatientPhoto(photo: Omit<StoredPatientPhoto, "id" | "uploadedAt">): Promise<StoredPatientPhoto>;
+  deletePatientPhoto(id: string): Promise<StoredPatientPhoto | undefined>;
 
   // Visits
   getVisits(): Promise<Visit[]>;
@@ -127,6 +134,17 @@ type DbPatientRow = {
   name: string;
   phone: string;
   registration_date: string;
+};
+
+type DbPatientPhotoRow = {
+  id: string;
+  patient_id: string;
+  storage_key: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  captured_at: string;
+  uploaded_at: string;
 };
 
 type DbVisitRow = {
@@ -231,6 +249,17 @@ const createTableStatements = [
     phone TEXT NOT NULL,
     registration_date TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS patient_photos (
+    id UUID PRIMARY KEY,
+    patient_id TEXT NOT NULL,
+    storage_key TEXT UNIQUE NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    captured_at TEXT NOT NULL,
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS patient_photos_patient_idx ON patient_photos(patient_id)`,
   `CREATE TABLE IF NOT EXISTS visits (
     id UUID PRIMARY KEY,
     patient_id UUID REFERENCES patients(id) ON DELETE CASCADE,
@@ -430,6 +459,17 @@ const mapPatient = (row: DbPatientRow): Patient => ({
   name: row.name,
   phone: row.phone,
   registrationDate: row.registration_date,
+});
+
+const mapPatientPhoto = (row: DbPatientPhotoRow): StoredPatientPhoto => ({
+  id: row.id,
+  patientId: row.patient_id,
+  storageKey: row.storage_key,
+  fileName: row.file_name,
+  mimeType: row.mime_type,
+  sizeBytes: row.size_bytes,
+  capturedAt: row.captured_at,
+  uploadedAt: row.uploaded_at,
 });
 
 const mapVisit = (row: DbVisitRow): Visit => ({
@@ -634,6 +674,63 @@ export class PostgresStorage implements IStorage {
     return patient;
   }
 
+  // Patient photos
+  async getPatientPhotos(patientId: string): Promise<StoredPatientPhoto[]> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbPatientPhotoRow>(
+      `SELECT id, patient_id, storage_key, file_name, mime_type, size_bytes, captured_at, uploaded_at
+       FROM patient_photos
+       WHERE patient_id = $1
+       ORDER BY captured_at ASC, uploaded_at ASC`,
+      [normalizeId(patientId)],
+    );
+    return rows.map(mapPatientPhoto);
+  }
+
+  async getPatientPhoto(id: string): Promise<StoredPatientPhoto | undefined> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbPatientPhotoRow>(
+      `SELECT id, patient_id, storage_key, file_name, mime_type, size_bytes, captured_at, uploaded_at
+       FROM patient_photos
+       WHERE id = $1`,
+      [id],
+    );
+    return rows[0] ? mapPatientPhoto(rows[0]) : undefined;
+  }
+
+  async createPatientPhoto(
+    photo: Omit<StoredPatientPhoto, "id" | "uploadedAt">,
+  ): Promise<StoredPatientPhoto> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbPatientPhotoRow>(
+      `INSERT INTO patient_photos
+        (id, patient_id, storage_key, file_name, mime_type, size_bytes, captured_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, patient_id, storage_key, file_name, mime_type, size_bytes, captured_at, uploaded_at`,
+      [
+        randomUUID(),
+        normalizeId(photo.patientId),
+        photo.storageKey,
+        photo.fileName,
+        photo.mimeType,
+        photo.sizeBytes,
+        photo.capturedAt,
+      ],
+    );
+    return mapPatientPhoto(rows[0]);
+  }
+
+  async deletePatientPhoto(id: string): Promise<StoredPatientPhoto | undefined> {
+    await this.waitForReady();
+    const { rows } = await pool.query<DbPatientPhotoRow>(
+      `DELETE FROM patient_photos
+       WHERE id = $1
+       RETURNING id, patient_id, storage_key, file_name, mime_type, size_bytes, captured_at, uploaded_at`,
+      [id],
+    );
+    return rows[0] ? mapPatientPhoto(rows[0]) : undefined;
+  }
+
   async updatePatient(id: string, insertPatient: InsertPatient): Promise<Patient | undefined> {
     await this.waitForReady();
     const { rows } = await pool.query<DbPatientRow>(
@@ -675,7 +772,10 @@ export class PostgresStorage implements IStorage {
       }
     }
 
-    // 3. Delete patient (Cascade will delete bills and visits)
+    // 3. Delete photo metadata. Photo objects are removed by the route before this method runs.
+    await pool.query("DELETE FROM patient_photos WHERE patient_id = $1", [normalizeId(id)]);
+
+    // 4. Delete patient (Cascade will delete bills and visits)
     const result = await pool.query("DELETE FROM patients WHERE id = $1", [dbId]);
     const success = (result.rowCount ?? 0) > 0;
 
@@ -1923,4 +2023,3 @@ export class PostgresStorage implements IStorage {
 }
 
 export const storage = new PostgresStorage();
-

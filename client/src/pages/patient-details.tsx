@@ -53,6 +53,7 @@ import type { Patient, Visit, Bill } from "@shared/schema";
 import { insertVisitSchema, insertPatientSchema } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { extractPaginatedData } from "@/lib/utils";
+import { PatientPhotoGallery } from "@/components/patient-photo-gallery";
 import { format } from "date-fns";
 import { z } from "zod";
 
@@ -382,7 +383,7 @@ export default function PatientDetails() {
                       <AlertDialogDescription>
                         This action cannot be undone. This will permanently delete the patient
                         <strong> {patient?.name}</strong> and all their associated visits,
-                        bills, and records from the database.
+                        bills, photos, and records from the database and private photo storage.
                         <br /><br />
                         Any paid amounts will also be removed from revenue reports.
                       </AlertDialogDescription>
@@ -750,6 +751,8 @@ export default function PatientDetails() {
           )}
         </CardContent>
       </Card>
+
+      <PatientPhotoGallery patientId={patient.id} />
     </div>
   );
 }

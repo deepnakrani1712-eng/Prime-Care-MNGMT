@@ -48,6 +48,39 @@ export const insertPatientSchema = z.object({
 
 export type InsertPatient = z.infer<typeof insertPatientSchema>;
 
+// Patient Photo Schema
+export interface PatientPhoto {
+  id: string;
+  patientId: string;
+  capturedAt: string;
+  uploadedAt: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+}
+
+export interface StoredPatientPhoto extends Omit<PatientPhoto, "url"> {
+  storageKey: string;
+  fileName: string;
+}
+
+export const patientPhotoUploadSchema = z.object({
+  capturedAt: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Photo date must use YYYY-MM-DD format")
+    .refine((value) => {
+      const [year, month, day] = value.split("-").map(Number);
+      const date = new Date(Date.UTC(year, month - 1, day));
+      return (
+        date.getUTCFullYear() === year &&
+        date.getUTCMonth() === month - 1 &&
+        date.getUTCDate() === day
+      );
+    }, "Photo date is invalid"),
+});
+
+export type PatientPhotoUpload = z.infer<typeof patientPhotoUploadSchema>;
+
 // Visit Schema
 export interface Visit {
   id: string;
@@ -293,5 +326,3 @@ export const insertLeadSchema = z.object({
 });
 
 export type InsertLead = z.infer<typeof insertLeadSchema>;
-
-

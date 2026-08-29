@@ -27,6 +27,14 @@ export function serveStatic(app: Express) {
     }),
   );
 
+  // API requests must never fall through to the SPA HTML shell. Returning JSON
+  // here makes stale clients and missing backend routes immediately diagnosable.
+  app.use("/api/*", (req, res) => {
+    res.status(404).json({
+      error: `API route not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
   // fall through to index.html for client-side routing
   app.use("*", (_req, res) => {
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");

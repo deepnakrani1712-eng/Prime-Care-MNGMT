@@ -1,5 +1,6 @@
-import type { Express } from "express";
+import { raw, type Express } from "express";
 import { createServer, type Server } from "http";
+import { randomUUID } from "crypto";
 import { storage } from "./storage";
 import {
   insertPatientSchema,
@@ -14,11 +15,50 @@ import {
   insertLeadSchema,
   insertUserSchema,
   updateUserSchema,
+  patientPhotoUploadSchema,
 } from "@shared/schema";
 import { hash } from "bcrypt";
 import { z } from "zod";
+import {
+  deletePhotoObjects,
+  getPhotoObject,
+  isPhotoStorageConfigured,
+  uploadPhotoObject,
+} from "./photo-storage";
 
 import { ensureAuthenticated } from "./auth";
+
+const MAX_PATIENT_PHOTO_SIZE_BYTES = 8 * 1024 * 1024;
+const patientPhotoBodyParser = raw({ type: () => true, limit: MAX_PATIENT_PHOTO_SIZE_BYTES });
+
+const patientPhotoExtensions: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+
+function detectImageMimeType(body: Buffer): string | undefined {
+  if (body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) {
+    return "image/jpeg";
+  }
+
+  if (
+    body.length >= 8 &&
+    body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    return "image/png";
+  }
+
+  if (
+    body.length >= 12 &&
+    body.subarray(0, 4).toString("ascii") === "RIFF" &&
+    body.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+
+  return undefined;
+}
 
 export async function registerRoutes(
   httpServer: Server,
@@ -143,6 +183,141 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/patients/:id/photos", async (req, res) => {
+    try {
+      const patient = await storage.getPatient(req.params.id);
+      if (!patient) {
+        return res.status(404).json({ error: "Patient not found" });
+      }
+
+      const photos = await storage.getPatientPhotos(req.params.id);
+      res.json(
+        photos.map(({ storageKey: _storageKey, fileName: _fileName, ...photo }) => ({
+          ...photo,
+          url: `/api/patient-photos/${photo.id}/file`,
+        })),
+      );
+    } catch (error) {
+      console.error("Patient photo list error:", error);
+      res.status(500).json({ error: "Failed to fetch patient photos" });
+    }
+  });
+
+  app.post(
+    "/api/patients/:id/photos",
+    patientPhotoBodyParser,
+    async (req, res) => {
+      try {
+        if (!isPhotoStorageConfigured()) {
+          return res.status(503).json({ error: "Photo storage is not configured" });
+        }
+
+        const patient = await storage.getPatient(req.params.id);
+        if (!patient) {
+          return res.status(404).json({ error: "Patient not found" });
+        }
+
+        const { capturedAt } = patientPhotoUploadSchema.parse({
+          capturedAt: req.header("x-photo-date"),
+        });
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          return res.status(400).json({ error: "An image file is required" });
+        }
+
+        const declaredMimeType = (req.header("content-type") || "").split(";")[0].toLowerCase();
+        const detectedMimeType = detectImageMimeType(req.body);
+        if (!detectedMimeType || !patientPhotoExtensions[detectedMimeType]) {
+          return res.status(415).json({ error: "Only JPEG, PNG, and WebP images are supported" });
+        }
+        if (declaredMimeType !== detectedMimeType) {
+          return res.status(415).json({ error: "The uploaded file does not match its image type" });
+        }
+
+        const extension = patientPhotoExtensions[detectedMimeType];
+        const storageKey = `patient-photos/${patient.id}/${randomUUID()}.${extension}`;
+        await uploadPhotoObject(storageKey, req.body, detectedMimeType);
+
+        try {
+          const photo = await storage.createPatientPhoto({
+            patientId: patient.id,
+            storageKey,
+            fileName: `photo-${capturedAt}.${extension}`,
+            mimeType: detectedMimeType,
+            sizeBytes: req.body.length,
+            capturedAt,
+          });
+          const { storageKey: _storageKey, fileName: _fileName, ...publicPhoto } = photo;
+          res.status(201).json({
+            ...publicPhoto,
+            url: `/api/patient-photos/${photo.id}/file`,
+          });
+        } catch (error) {
+          await deletePhotoObjects([storageKey]).catch((cleanupError) => {
+            console.error("Failed to clean up uploaded patient photo:", cleanupError);
+          });
+          throw error;
+        }
+      } catch (error) {
+        if (error instanceof z.ZodError) {
+          return res.status(400).json({ error: error.errors });
+        }
+        console.error("Patient photo upload error:", error);
+        res.status(500).json({ error: "Failed to upload patient photo" });
+      }
+    },
+  );
+
+  app.get("/api/patient-photos/:id/file", async (req, res) => {
+    try {
+      if (!isPhotoStorageConfigured()) {
+        return res.status(503).json({ error: "Photo storage is not configured" });
+      }
+
+      const photo = await storage.getPatientPhoto(req.params.id);
+      if (!photo) {
+        return res.status(404).json({ error: "Photo not found" });
+      }
+
+      const object = await getPhotoObject(photo.storageKey);
+      if (!object.Body) {
+        return res.status(404).json({ error: "Photo file not found" });
+      }
+
+      const bytes = await object.Body.transformToByteArray();
+      res.set({
+        "Content-Type": photo.mimeType,
+        "Content-Length": bytes.byteLength.toString(),
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": `inline; filename="${photo.fileName}"`,
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.send(Buffer.from(bytes));
+    } catch (error) {
+      console.error("Patient photo download error:", error);
+      res.status(500).json({ error: "Failed to load patient photo" });
+    }
+  });
+
+  app.delete("/api/patient-photos/:id", async (req, res) => {
+    try {
+      if (!isPhotoStorageConfigured()) {
+        return res.status(503).json({ error: "Photo storage is not configured" });
+      }
+
+      const photo = await storage.getPatientPhoto(req.params.id);
+      if (!photo) {
+        return res.status(404).json({ error: "Photo not found" });
+      }
+
+      await deletePhotoObjects([photo.storageKey]);
+      await storage.deletePatientPhoto(photo.id);
+      res.status(204).end();
+    } catch (error) {
+      console.error("Patient photo delete error:", error);
+      res.status(500).json({ error: "Failed to delete patient photo" });
+    }
+  });
+
   app.post("/api/patients", async (req, res) => {
     try {
       const validated = insertPatientSchema.parse(req.body);
@@ -176,6 +351,14 @@ export async function registerRoutes(
 
   app.delete("/api/patients/:id", async (req, res) => {
     try {
+      const photos = await storage.getPatientPhotos(req.params.id);
+      if (photos.length > 0) {
+        if (!isPhotoStorageConfigured()) {
+          return res.status(503).json({ error: "Photo storage is not configured" });
+        }
+        await deletePhotoObjects(photos.map((photo) => photo.storageKey));
+      }
+
       const deleted = await storage.deletePatient(req.params.id);
       if (!deleted) {
         return res.status(404).json({ error: "Patient not found" });

@@ -4,10 +4,12 @@ import compression from "compression";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
+import { networkInterfaces } from "os";
 import helmet from "helmet";
 import { setupAuth } from "./auth";
 
 const app = express();
+const isProduction = process.env.NODE_ENV === "production";
 
 // Use Helmet for security headers
 app.use(
@@ -20,14 +22,19 @@ app.use(
         imgSrc: ["'self'", "data:", "blob:"],
         connectSrc: ["'self'", "ws:", "wss:"], // needed for HMR
         fontSrc: ["'self'", "data:"],
+        // LAN development uses plain HTTP. Enabling this directive there
+        // upgrades Vite's module scripts to HTTPS and leaves a blank page.
+        upgradeInsecureRequests: isProduction ? [] : null,
       },
     },
+    // Browsers should not cache an HSTS policy for a local HTTP dev server.
+    strictTransportSecurity: isProduction ? undefined : false,
   })
 );
 
 // When running behind a proxy (e.g. Render, Heroku), enable trust proxy
 // so Express knows the original request protocol (https)
-if (process.env.NODE_ENV === "production") {
+if (isProduction) {
   app.set("trust proxy", 1);
 }
 
@@ -56,7 +63,7 @@ declare module "http" {
 }
 
 // Configure CORS to allow requests from the frontend
-const clientOrigin = process.env.CLIENT_ORIGIN || (process.env.NODE_ENV === "production" ? "*" : "http://localhost:5173");
+const clientOrigin = process.env.CLIENT_ORIGIN || (isProduction ? "*" : true);
 app.use(
   cors({
     origin: clientOrigin,
@@ -72,6 +79,20 @@ export function log(message: string, source = "express") {
   });
 
   console.log(`${formattedTime} [${source}] ${message}`);
+}
+
+function getLocalNetworkUrls(port: number): string[] {
+  const urls = new Set<string>();
+
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const address of addresses || []) {
+      if (address.family === "IPv4" && !address.internal) {
+        urls.add(`http://${address.address}:${port}`);
+      }
+    }
+  }
+
+  return Array.from(urls);
 }
 
 app.use((req, res, next) => {
@@ -127,8 +148,12 @@ app.use((req, res, next) => {
     // this serves both the API and the client.
     // It is the only port that is not firewalled.
     const port = parseInt(process.env.PORT || "5050", 10);
-    httpServer.listen(port, "0.0.0.0", () => {
-      log(`serving on port ${port}`);
+    const host = process.env.HOST || "0.0.0.0";
+    httpServer.listen(port, host, () => {
+      log(`Local:   http://localhost:${port}`);
+      for (const networkUrl of getLocalNetworkUrls(port)) {
+        log(`Network: ${networkUrl}`);
+      }
     });
   } catch (error) {
     console.error("Failed to start server:", error);

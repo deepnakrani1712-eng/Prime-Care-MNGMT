@@ -29,6 +29,14 @@ export async function setupVite(server: Server, app: Express) {
     appType: "custom",
   });
 
+  // Registered API routes run before setupVite(). Any API request that reaches
+  // this point is missing and should return JSON instead of Vite's index.html.
+  app.use("/api/*", (req, res) => {
+    res.status(404).json({
+      error: `API route not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
   app.use(vite.middlewares);
 
   app.use("*", async (req, res, next) => {

@@ -15,7 +15,9 @@ import {
   Database,
   ChevronDown,
   LogOut,
-  Users
+  Users,
+  Images,
+  Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
@@ -31,6 +33,8 @@ import { useAuth } from "@/hooks/use-auth";
 const navItems = [
   { path: "/", label: "Dashboard", icon: LayoutDashboard, allowedRoles: ["admin"] },
   { path: "/registration", label: "New Registration", icon: UserPlus, allowedRoles: ["admin"] },
+  { path: "/doctor-cam", label: "Doctor Photo Cam", icon: Smartphone, allowedRoles: ["admin"] },
+  { path: "/patient-photos", label: "Patient Photos", icon: Images, allowedRoles: ["admin"] },
   { path: "/appointments", label: "Appointments", icon: Calendar, allowedRoles: ["admin"] },
   { path: "/billing", label: "Create Bill", icon: Receipt, allowedRoles: ["admin"] },
   { path: "/bills", label: "View Bills", icon: Receipt, allowedRoles: ["admin"] },
@@ -65,6 +69,8 @@ function NavDropdown({ item, isActive }: { item: any, isActive: boolean }) {
             size="sm"
             className="gap-2 shrink-0"
             data-testid="nav-masters"
+            aria-label={item.label}
+            title={item.label}
           >
             <Icon className="w-4 h-4" />
             <span className="hidden lg:inline-block">{item.label}</span>
@@ -136,6 +142,8 @@ export function Navbar() {
                     size="sm"
                     className="gap-2 shrink-0"
                     data-testid={`nav-${item.path.replace("/", "") || "dashboard"}`}
+                    aria-label={item.label}
+                    title={item.label}
                   >
                     <Icon className="w-4 h-4" />
                     <span className="hidden lg:inline-block">{item.label}</span>

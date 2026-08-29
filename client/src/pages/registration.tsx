@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -18,6 +19,8 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { insertPatientSchema, insertVisitSchema, type InsertPatient } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
+import { uploadPatientPhoto } from "@/lib/patientPhotos";
+import { PatientPhotoInput } from "@/components/patient-photo-input";
 import { format } from "date-fns";
 import { z } from "zod";
 
@@ -32,6 +35,8 @@ export default function Registration() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [initialPhoto, setInitialPhoto] = useState<File | null>(null);
+  const [initialPhotoDate, setInitialPhotoDate] = useState(format(new Date(), "yyyy-MM-dd"));
 
   const form = useForm<RegistrationForm>({
     resolver: zodResolver(registrationSchema),
@@ -45,7 +50,15 @@ export default function Registration() {
   });
 
   const mutation = useMutation({
-    mutationFn: async (data: RegistrationForm) => {
+    mutationFn: async ({
+      data,
+      photo,
+      photoDate,
+    }: {
+      data: RegistrationForm;
+      photo: File | null;
+      photoDate: string;
+    }) => {
       const patientData: InsertPatient = {
         name: data.name,
         phone: data.phone,
@@ -61,15 +74,27 @@ export default function Registration() {
         complaints: data.complaints,
         diagnosis: data.diagnosis,
       });
-      
-      return patient;
+
+      let photoError: string | undefined;
+      if (photo) {
+        try {
+          await uploadPatientPhoto(patient.id, photo, photoDate);
+        } catch (error) {
+          photoError = error instanceof Error ? error.message : "Photo upload failed";
+        }
+      }
+
+      return { patient, photoError };
     },
-    onSuccess: (patient) => {
+    onSuccess: ({ patient, photoError }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/patients"] });
       queryClient.invalidateQueries({ queryKey: ["/api/visits"] });
       toast({
         title: "Patient Registered",
-        description: `${patient.name} has been successfully registered.`,
+        description: photoError
+          ? `${patient.name} was registered, but the photo could not be saved: ${photoError}`
+          : `${patient.name} has been successfully registered${initialPhoto ? " with their first photo" : ""}.`,
+        variant: photoError ? "destructive" : "default",
       });
       setLocation("/");
     },
@@ -83,7 +108,7 @@ export default function Registration() {
   });
 
   const onSubmit = (data: RegistrationForm) => {
-    mutation.mutate(data);
+    mutation.mutate({ data, photo: initialPhoto, photoDate: initialPhotoDate });
   };
 
   return (
@@ -227,6 +252,25 @@ export default function Registration() {
                     )}
                   />
                 </div>
+              </div>
+
+              <div className="border-t pt-6">
+                <h3 className="mb-1 flex items-center gap-2 font-medium">
+                  Initial Progress Photo
+                </h3>
+                <p className="mb-4 text-sm text-muted-foreground">
+                  Optional. This becomes the first photo used in the patient's progress comparison.
+                </p>
+                <PatientPhotoInput
+                  file={initialPhoto}
+                  onFileChange={setInitialPhoto}
+                  capturedAt={initialPhotoDate}
+                  onCapturedAtChange={setInitialPhotoDate}
+                  disabled={mutation.isPending}
+                  onError={(message) =>
+                    toast({ title: "Photo Not Selected", description: message, variant: "destructive" })
+                  }
+                />
               </div>
 
               <div className="flex justify-end gap-3 pt-4 border-t">

@@ -10,7 +10,6 @@ import Dashboard from "@/pages/dashboard";
 import Registration from "@/pages/registration";
 import PatientDetails from "@/pages/patient-details";
 import PatientPhotoStudio from "@/pages/patient-photo-studio";
-import DoctorPhotoCam from "@/pages/doctor-photo-cam";
 import BillingCreate from "@/pages/billing-create";
 import BillingManage from "@/pages/bills";
 import Medicines from "@/pages/medicines";
@@ -58,7 +57,8 @@ function Router() {
       <ProtectedRoute path="/registration" component={Registration} allowedRoles={["admin"]} />
       <ProtectedRoute path="/patient/:id" component={PatientDetails} allowedRoles={["admin"]} />
       <ProtectedRoute path="/patient-photos" component={PatientPhotoStudio} allowedRoles={["admin"]} />
-      <ProtectedRoute path="/doctor-cam" component={DoctorPhotoCam} allowedRoles={["admin"]} />
+      {/* Old Doctor Photo Cam link, kept so saved home-screen shortcuts still open */}
+      <Route path="/doctor-cam"><Redirect to="/patient-photos" /></Route>
       <ProtectedRoute path="/billing" component={BillingCreate} allowedRoles={["admin"]} />
       <ProtectedRoute path="/bills" component={BillingManage} allowedRoles={["admin"]} />
       <ProtectedRoute path="/medicines" component={Medicines} allowedRoles={["admin"]} />

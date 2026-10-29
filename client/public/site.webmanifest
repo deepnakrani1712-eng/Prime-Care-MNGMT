@@ -1,8 +1,8 @@
 {
-  "name": "Doctor Photo Cam - Clinic Care",
-  "short_name": "Doctor Cam",
+  "name": "Patient Photos - Clinic Care",
+  "short_name": "Patient Photos",
   "description": "Quick patient photo capture and before/after photo comparison tool for doctors.",
-  "start_url": "/doctor-cam",
+  "start_url": "/patient-photos",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#0f172a",

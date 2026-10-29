@@ -16,8 +16,7 @@ import {
   ChevronDown,
   LogOut,
   Users,
-  Images,
-  Smartphone,
+  Camera,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
@@ -33,8 +32,7 @@ import { useAuth } from "@/hooks/use-auth";
 const navItems = [
   { path: "/", label: "Dashboard", icon: LayoutDashboard, allowedRoles: ["admin"] },
   { path: "/registration", label: "New Registration", icon: UserPlus, allowedRoles: ["admin"] },
-  { path: "/doctor-cam", label: "Doctor Photo Cam", icon: Smartphone, allowedRoles: ["admin"] },
-  { path: "/patient-photos", label: "Patient Photos", icon: Images, allowedRoles: ["admin"] },
+  { path: "/patient-photos", label: "Patient Photos", icon: Camera, allowedRoles: ["admin"] },
   { path: "/appointments", label: "Appointments", icon: Calendar, allowedRoles: ["admin"] },
   { path: "/billing", label: "Create Bill", icon: Receipt, allowedRoles: ["admin"] },
   { path: "/bills", label: "View Bills", icon: Receipt, allowedRoles: ["admin"] },

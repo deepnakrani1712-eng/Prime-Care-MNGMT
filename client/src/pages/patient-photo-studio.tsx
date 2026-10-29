@@ -5,10 +5,13 @@ import { format } from "date-fns";
 import {
   ArrowLeft,
   CalendarDays,
+  Camera,
   ChevronRight,
   ExternalLink,
   Phone,
   Search,
+  Share2,
+  Smartphone,
   UserRound,
 } from "lucide-react";
 import type { Patient } from "@shared/schema";
@@ -17,8 +20,21 @@ import { PatientPhotoGallery } from "@/components/patient-photo-gallery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+
+const installSteps = [
+  <>Open this page in <strong>Safari</strong> on the iPhone.</>,
+  <>Tap the <strong>Share</strong> button <Share2 className="inline h-3.5 w-3.5 text-primary" /> at the bottom of Safari.</>,
+  <>Scroll down and tap <strong>Add to Home Screen</strong>.</>,
+];
 
 function displayDate(date: string) {
   return format(new Date(`${date}T00:00:00`), "dd MMM yyyy");
@@ -65,6 +81,7 @@ function PatientResult({ patient, onSelect }: { patient: Patient; onSelect: () =
 export default function PatientPhotoStudio() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
   const deferredSearchQuery = useDeferredValue(searchQuery.trim().toLowerCase());
 
   const {
@@ -105,6 +122,29 @@ export default function PatientPhotoStudio() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+            <Camera className="h-5 w-5" />
+          </span>
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Patient Photos</h1>
+            <p className="text-sm text-muted-foreground">
+              Capture, upload and compare treatment progress photos
+            </p>
+          </div>
+        </div>
+        <Button
+          variant="outline"
+          className="min-h-11 sm:min-h-9"
+          onClick={() => setShowInstallGuide(true)}
+          data-testid="button-install-photo-app"
+        >
+          <Smartphone className="mr-2 h-4 w-4 text-primary" />
+          Install on iPhone
+        </Button>
+      </div>
+
       {selectedPatient ? (
         <div className="space-y-6">
           <Card className="overflow-hidden border-border/80 shadow-sm">
@@ -226,6 +266,33 @@ export default function PatientPhotoStudio() {
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={showInstallGuide} onOpenChange={setShowInstallGuide}>
+        <DialogContent className="max-w-sm rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Smartphone className="h-5 w-5 text-primary" />
+              Add to iPhone Home Screen
+            </DialogTitle>
+            <DialogDescription>
+              Open Patient Photos with one tap, straight to the camera.
+            </DialogDescription>
+          </DialogHeader>
+          <ol className="space-y-2 text-sm">
+            {installSteps.map((step, index) => (
+              <li key={index} className="flex items-start gap-3 rounded-lg border bg-muted/30 p-3">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+                  {index + 1}
+                </span>
+                <span>{step}</span>
+              </li>
+            ))}
+          </ol>
+          <Button className="w-full" onClick={() => setShowInstallGuide(false)}>
+            Got it
+          </Button>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

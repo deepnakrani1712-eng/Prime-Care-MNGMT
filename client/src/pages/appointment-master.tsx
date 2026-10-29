@@ -9,10 +9,8 @@ import {
     Search,
     Edit2,
     Trash2,
-    User,
-    Clock,
     CheckCircle2,
-    XCircle,
+    Circle,
     AlertCircle,
     MessageCircle
 } from "lucide-react";
@@ -67,11 +65,22 @@ import type { Appointment, Patient } from "@shared/schema";
 import { extractPaginatedData } from "@/lib/utils";
 import { insertAppointmentSchema } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
-import { format } from "date-fns";
+import { differenceInCalendarDays, format } from "date-fns";
 import { z } from "zod";
 
 const appointmentFormSchema = insertAppointmentSchema;
 type AppointmentForm = z.infer<typeof appointmentFormSchema>;
+
+// "14:30" -> "2:30 PM"
+function formatTime12h(time: string) {
+    const [hours, minutes] = time.split(":");
+    const hour = parseInt(hours, 10);
+    if (Number.isNaN(hour) || !minutes) return time;
+    return `${hour % 12 || 12}:${minutes} ${hour >= 12 ? "PM" : "AM"}`;
+}
+
+const byDateTime = (a: Appointment, b: Appointment) =>
+    a.date.localeCompare(b.date) || a.time.localeCompare(b.time);
 
 export default function AppointmentMaster() {
     const { toast } = useToast();
@@ -166,6 +175,42 @@ export default function AppointmentMaster() {
         },
     });
 
+    // Tick / untick a patient's arrival without opening the edit form
+    const arrivalMutation = useMutation({
+        mutationFn: async ({ appt, status }: { appt: Appointment; status: "Scheduled" | "Completed" }) => {
+            return await apiRequest("PATCH", `/api/appointments/${appt.id}`, {
+                patientId: appt.patientId,
+                date: appt.date,
+                time: appt.time,
+                reason: appt.reason,
+                status,
+            });
+        },
+        onSuccess: (_, { appt, status }) => {
+            queryClient.invalidateQueries({ queryKey: ["/api/appointments"] });
+            toast({
+                title: status === "Completed" ? "Marked as Came" : "Arrival Undone",
+                description: status === "Completed"
+                    ? `${appt.patientName || "Patient"} has been marked as visited.`
+                    : `${appt.patientName || "Patient"} is back to scheduled.`,
+            });
+        },
+        onError: (error: Error) => {
+            toast({
+                title: "Failed to Update",
+                description: error.message,
+                variant: "destructive",
+            });
+        },
+    });
+
+    const toggleArrived = (appt: Appointment) => {
+        arrivalMutation.mutate({
+            appt,
+            status: appt.status === "Completed" ? "Scheduled" : "Completed",
+        });
+    };
+
     const closeDialog = () => {
         setIsDialogOpen(false);
         setEditingAppointment(null);
@@ -216,9 +261,20 @@ export default function AppointmentMaster() {
         );
     });
 
-    // Split appointments into Upcoming and History
-    const upcomingAppointments = filteredAppointments.filter(a => a.isUpcoming);
-    const pastAppointments = filteredAppointments.filter(a => !a.isUpcoming);
+    // Dates are "yyyy-MM-dd", so string comparison matches calendar order in the clinic's local time.
+    // A past appointment still "Scheduled" was never ticked, so the patient is due for follow-up.
+    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const upcomingAppointments = filteredAppointments.filter(a => a.date >= todayStr).sort(byDateTime);
+    const dueAppointments = filteredAppointments
+        .filter(a => a.date < todayStr && a.status === "Scheduled")
+        .sort((a, b) => byDateTime(b, a));
+    const pastAppointments = filteredAppointments
+        .filter(a => a.date < todayStr && a.status !== "Scheduled")
+        .sort((a, b) => byDateTime(b, a));
+
+    const todayAppointments = appointments.filter(a => a.date === todayStr).sort(byDateTime);
+    const todayActive = todayAppointments.filter(a => a.status !== "Cancelled");
+    const cameToday = todayActive.filter(a => a.status === "Completed").length;
 
     const sendWhatsApp = (appt: Appointment) => {
         const patient = patients.find(p => p.id === appt.patientId);
@@ -233,19 +289,7 @@ export default function AppointmentMaster() {
 
         // Format: Your appointment has been confirmed for 23 December 2025 at 04:00 PM at Primecare Skin & Health. Please arrive 10 minutes early. We look forward to seeing you!
         const dateStr = format(new Date(appt.date), "d MMMM yyyy");
-
-        // Convert 24h time to 12h AM/PM
-        let timeStr = appt.time;
-        try {
-            const [hours, minutes] = appt.time.split(':');
-            const hour = parseInt(hours, 10);
-            const ampm = hour >= 12 ? 'PM' : 'AM';
-            const hour12 = hour % 12 || 12;
-            timeStr = `${hour12}:${minutes} ${ampm}`;
-        } catch (e) {
-            // fallback if time is invalid
-            console.error("Time parsing error", e);
-        }
+        const timeStr = formatTime12h(appt.time);
 
         const message = `Hello ${patient.name},
 
@@ -281,52 +325,93 @@ Primecare Skin & Health`;
         <div className="p-6 max-w-[1600px] mx-auto space-y-6">
             <div className="flex flex-col gap-2">
                 <h1 className="text-2xl font-semibold tracking-tight">
-                    Upcoming Appointment Master
+                    Appointments
                 </h1>
                 <p className="text-muted-foreground">
-                    Manage patient appointments and schedules
+                    Tick patients as they arrive and follow up on missed appointments
                 </p>
             </div>
 
-            {/* Today's Appointment Module - Highlighted */}
-            <Card className="border-l-4 border-l-blue-600 shadow-md">
-                <CardHeader className="pb-3 bg-blue-50/50">
-                    <CardTitle className="text-lg font-medium flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                            <CalendarIcon className="w-5 h-5 text-blue-600" />
-                            Today's Appointments ({appointments.filter(a => a.date === format(new Date(), "yyyy-MM-dd")).length})
-                        </div>
-                        <Badge variant={appointments.filter(a => a.date === format(new Date(), "yyyy-MM-dd")).length > 0 ? "default" : "secondary"}>
-                            {appointments.filter(a => a.date === format(new Date(), "yyyy-MM-dd")).length > 0 ? "Action Required" : "No Appointments"}
-                        </Badge>
-                    </CardTitle>
+            {/* Today's appointments: tick each patient when they come */}
+            <Card className="border-l-4 border-l-primary shadow-sm">
+                <CardHeader className="pb-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <CardTitle className="text-lg font-medium flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <CalendarIcon className="w-5 h-5 text-primary" />
+                            Today's Appointments
+                            <span className="text-sm font-normal text-muted-foreground">
+                                {format(new Date(), "EEEE, dd MMM yyyy")}
+                            </span>
+                        </CardTitle>
+                        {todayActive.length > 0 && (
+                            <Badge
+                                variant="outline"
+                                className={`self-start sm:self-auto ${cameToday === todayActive.length ? "border-green-600 text-green-700" : ""}`}
+                                data-testid="badge-today-progress"
+                            >
+                                {cameToday} of {todayActive.length} came
+                            </Badge>
+                        )}
+                    </div>
+                    <p className="text-sm text-muted-foreground">
+                        Tick the patient when they arrive. Anyone not ticked by the end of the day moves to Due.
+                    </p>
                 </CardHeader>
-                <CardContent className="pt-4">
-                    {appointments.filter(a => a.date === format(new Date(), "yyyy-MM-dd")).length === 0 ? (
-                        <div className="text-center py-4 text-muted-foreground">
+                <CardContent>
+                    {todayAppointments.length === 0 ? (
+                        <div className="text-center py-6 text-muted-foreground border border-dashed rounded-lg">
                             No appointments scheduled for today.
                         </div>
                     ) : (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {appointments.filter(a => a.date === format(new Date(), "yyyy-MM-dd")).map((appt) => (
-                                <div key={appt.id} className="p-3 border rounded-md bg-card flex flex-col gap-2 shadow-sm">
-                                    <div className="flex justify-between items-start">
-                                        <div className="font-medium">
-                                            {appt.patientName || patients.find(p => p.id === appt.patientId)?.name || "Unknown Patient"}
+                        <div className="border rounded-lg divide-y">
+                            {todayAppointments.map((appt) => {
+                                const came = appt.status === "Completed";
+                                const cancelled = appt.status === "Cancelled";
+                                const name = appt.patientName || patients.find(p => p.id === appt.patientId)?.name || "Unknown Patient";
+                                return (
+                                    <div
+                                        key={appt.id}
+                                        className={`flex items-center gap-3 p-3 transition-colors ${came ? "bg-green-50/70 dark:bg-green-950/20" : ""}`}
+                                        data-testid={`row-today-appointment-${appt.id}`}
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => toggleArrived(appt)}
+                                            disabled={cancelled || arrivalMutation.isPending}
+                                            aria-pressed={came}
+                                            aria-label={came ? `Undo arrival for ${name}` : `Mark ${name} as came`}
+                                            title={cancelled ? "Appointment cancelled" : came ? "Patient came (tap to undo)" : "Tick when patient arrives"}
+                                            className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                                            data-testid={`button-tick-appointment-${appt.id}`}
+                                        >
+                                            {came ? (
+                                                <CheckCircle2 className="h-8 w-8 text-green-600" />
+                                            ) : (
+                                                <Circle className="h-8 w-8 text-muted-foreground hover:text-green-600" />
+                                            )}
+                                        </button>
+                                        <div className="min-w-0 flex-1">
+                                            <div className={`font-medium truncate ${cancelled ? "line-through text-muted-foreground" : ""}`}>
+                                                {name}
+                                            </div>
+                                            <div className="text-sm text-muted-foreground truncate" title={appt.reason}>
+                                                {formatTime12h(appt.time)}{appt.reason ? ` · ${appt.reason}` : ""}
+                                            </div>
                                         </div>
-                                        <div className="text-xs text-muted-foreground">
-                                            {appt.time}
-                                        </div>
-                                        <Badge variant="outline" className={
-                                            appt.status === "Scheduled" ? "bg-blue-50 text-blue-700" :
-                                                appt.status === "Completed" ? "bg-green-50 text-green-700" : "bg-gray-100"
-                                        }>{appt.status}</Badge>
+                                        {/* The tick already shows status on phones, so give the name the room */}
+                                        <span className="hidden sm:block">{getStatusBadge(appt.status)}</span>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            className="shrink-0 text-green-600 hover:text-green-700 hover:bg-green-50"
+                                            title="Send WhatsApp Message"
+                                            onClick={() => sendWhatsApp(appt)}
+                                        >
+                                            <MessageCircle className="w-4 h-4" />
+                                        </Button>
                                     </div>
-                                    <div className="text-sm text-muted-foreground truncate" title={appt.reason}>
-                                        {appt.reason}
-                                    </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </CardContent>
@@ -505,6 +590,12 @@ Primecare Skin & Health`;
                         <Tabs defaultValue="upcoming" className="w-full">
                             <TabsList className="mb-4">
                                 <TabsTrigger value="upcoming">Upcoming ({upcomingAppointments.length})</TabsTrigger>
+                                <TabsTrigger value="due" className="gap-1.5" data-testid="tab-due-appointments">
+                                    Due
+                                    <span className={`rounded-full px-1.5 text-xs ${dueAppointments.length > 0 ? "bg-amber-500 text-white" : ""}`}>
+                                        {dueAppointments.length}
+                                    </span>
+                                </TabsTrigger>
                                 <TabsTrigger value="history">History ({pastAppointments.length})</TabsTrigger>
                             </TabsList>
 
@@ -520,12 +611,43 @@ Primecare Skin & Health`;
                                 ) : (
                                     <AppointmentsTable
                                         appointments={upcomingAppointments}
-                                        patients={patients}
                                         getStatusBadge={getStatusBadge}
                                         onEdit={openEditDialog}
                                         onDelete={setDeletingAppointment}
                                         onWhatsApp={sendWhatsApp}
                                     />
+                                )}
+                            </TabsContent>
+
+                            <TabsContent value="due">
+                                {dueAppointments.length === 0 ? (
+                                    <div className="text-center py-12">
+                                        <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-4" />
+                                        <h3 className="text-lg font-medium mb-1">No due appointments</h3>
+                                        <p className="text-muted-foreground text-sm">
+                                            Every past appointment has been ticked or closed
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                                            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                                            <span>
+                                                These patients were not ticked on their appointment day. Tick them if they came,
+                                                edit to reschedule, or send a WhatsApp reminder.
+                                            </span>
+                                        </div>
+                                        <AppointmentsTable
+                                            appointments={dueAppointments}
+                                            getStatusBadge={getStatusBadge}
+                                            onEdit={openEditDialog}
+                                            onDelete={setDeletingAppointment}
+                                            onWhatsApp={sendWhatsApp}
+                                            onMarkCame={toggleArrived}
+                                            isMarking={arrivalMutation.isPending}
+                                            showOverdue
+                                        />
+                                    </>
                                 )}
                             </TabsContent>
 
@@ -538,7 +660,6 @@ Primecare Skin & Health`;
                                 ) : (
                                     <AppointmentsTable
                                         appointments={pastAppointments}
-                                        patients={patients}
                                         getStatusBadge={getStatusBadge}
                                         onEdit={openEditDialog}
                                         onDelete={setDeletingAppointment}
@@ -574,7 +695,27 @@ Primecare Skin & Health`;
     );
 }
 
-function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onDelete, onWhatsApp }: any) {
+interface AppointmentsTableProps {
+    appointments: Appointment[];
+    getStatusBadge: (status: string) => JSX.Element;
+    onEdit: (appt: Appointment) => void;
+    onDelete: (appt: Appointment) => void;
+    onWhatsApp: (appt: Appointment) => void;
+    onMarkCame?: (appt: Appointment) => void;
+    isMarking?: boolean;
+    showOverdue?: boolean;
+}
+
+function AppointmentsTable({
+    appointments,
+    getStatusBadge,
+    onEdit,
+    onDelete,
+    onWhatsApp,
+    onMarkCame,
+    isMarking,
+    showOverdue,
+}: AppointmentsTableProps) {
     return (
         <div className="border rounded-lg overflow-hidden">
             <Table>
@@ -588,12 +729,19 @@ function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onD
                     </TableRow>
                 </TableHeader>
                 <TableBody>
-                    {appointments.map((appt: Appointment) => (
-                        <TableRow key={appt.id}>
+                    {appointments.map((appt) => {
+                        const daysOverdue = differenceInCalendarDays(new Date(), new Date(`${appt.date}T00:00:00`));
+                        return (
+                        <TableRow key={appt.id} data-testid={`row-appointment-${appt.id}`}>
                             <TableCell className="font-medium">
                                 <div className="flex flex-col">
-                                    <span>{format(new Date(appt.date), "dd MMM yyyy")}</span>
-                                    <span className="text-xs text-muted-foreground">{appt.time}</span>
+                                    <span>{format(new Date(`${appt.date}T00:00:00`), "dd MMM yyyy")}</span>
+                                    <span className="text-xs text-muted-foreground">{formatTime12h(appt.time)}</span>
+                                    {showOverdue && (
+                                        <span className="text-xs font-normal text-amber-700 dark:text-amber-400">
+                                            {daysOverdue === 1 ? "Yesterday" : `${daysOverdue} days ago`}
+                                        </span>
+                                    )}
                                 </div>
                             </TableCell>
                             <TableCell>
@@ -602,9 +750,28 @@ function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onD
                                 </div>
                             </TableCell>
                             <TableCell>{appt.reason}</TableCell>
-                            <TableCell>{getStatusBadge(appt.status)}</TableCell>
+                            <TableCell>
+                                {showOverdue ? (
+                                    <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-200">Due</Badge>
+                                ) : (
+                                    getStatusBadge(appt.status)
+                                )}
+                            </TableCell>
                             <TableCell className="text-right">
                                 <div className="flex justify-end gap-1">
+                                    {onMarkCame && (
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="text-green-700 border-green-200 hover:bg-green-50 hover:text-green-800"
+                                            disabled={isMarking}
+                                            onClick={() => onMarkCame(appt)}
+                                            data-testid={`button-mark-came-${appt.id}`}
+                                        >
+                                            <CheckCircle2 className="w-4 h-4 mr-1" />
+                                            Came
+                                        </Button>
+                                    )}
                                     <Button
                                         variant="ghost"
                                         size="icon"
@@ -617,6 +784,7 @@ function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onD
                                     <Button
                                         variant="ghost"
                                         size="icon"
+                                        title={showOverdue ? "Reschedule" : "Edit"}
                                         onClick={() => onEdit(appt)}
                                     >
                                         <Edit2 className="w-4 h-4" />
@@ -625,6 +793,7 @@ function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onD
                                         variant="ghost"
                                         size="icon"
                                         className="text-destructive"
+                                        title="Cancel appointment"
                                         onClick={() => onDelete(appt)}
                                     >
                                         <Trash2 className="w-4 h-4" />
@@ -632,7 +801,8 @@ function AppointmentsTable({ appointments, patients, getStatusBadge, onEdit, onD
                                 </div>
                             </TableCell>
                         </TableRow>
-                    ))}
+                        );
+                    })}
                 </TableBody>
             </Table>
         </div>

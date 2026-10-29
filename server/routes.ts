@@ -498,7 +498,7 @@ export async function registerRoutes(
         // Fallback to non-paginated method
         console.error("Paginated query failed, using fallback:", paginationError);
         const allTreatments = await storage.getTreatments();
-        const data = allTreatments.slice(offset, offset + limit);
+        const data = allTreatments.slice(offset, limit === undefined ? undefined : offset + limit);
         const total = allTreatments.length;
         res.json({ data, total, limit, offset });
       }
@@ -734,17 +734,18 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Bill not found" });
       }
 
+      // Soft delete first so a repeated request can't restore stock twice
+      const deleted = await storage.deleteBill(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Bill not found" });
+      }
+
       // Restore medicine stock for deleted bill
       const medicines = Array.isArray(bill.medicines) ? bill.medicines : [];
       for (const med of medicines) {
         if (med && med.medicineId && med.quantity) {
           await storage.updateMedicineStock(med.medicineId, med.quantity);
         }
-      }
-
-      const deleted = await storage.deleteBill(req.params.id);
-      if (!deleted) {
-        return res.status(404).json({ error: "Bill not found" });
       }
 
       res.status(204).send();

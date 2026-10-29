@@ -102,11 +102,11 @@ export interface IStorage {
   // Payment Ledger
   getPaymentLedgers(): Promise<PaymentLedger[]>;
   createPaymentLedgerEntry(payment: InsertPaymentLedger): Promise<PaymentLedger>;
-  getPatientsPaginated(limit: number, offset: number): Promise<{ data: Patient[]; total: number }>;
+  getPatientsPaginated(limit: number | null, offset: number): Promise<{ data: Patient[]; total: number }>;
 
   // Leads
   getLeads(): Promise<Lead[]>;
-  getLeadsPaginated(limit: number, offset: number): Promise<{ data: Lead[]; total: number }>;
+  getLeadsPaginated(limit: number | null, offset: number): Promise<{ data: Lead[]; total: number }>;
   getLead(id: string): Promise<Lead | undefined>;
   createLead(lead: InsertLead): Promise<Lead>;
   updateLead(id: string, lead: InsertLead): Promise<Lead | undefined>;
@@ -369,6 +369,9 @@ async function ensureTables(): Promise<void> {
   // Backfill final_amount for existing records if it's 0 but grand_total is not (optional but good for consistency)
   // We can assume if final_amount is 0 and discount is 0, final_amount should match grand_total.
   await pool.query("UPDATE bills SET final_amount = grand_total WHERE final_amount = 0 AND discount = 0 AND grand_total > 0");
+
+  // Migration for soft delete: deleted bills keep their row, hidden by deleted_at
+  await pool.query("ALTER TABLE bills ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ");
 
   // Migration for payment_mode
   await pool.query("ALTER TABLE payment_ledger ADD COLUMN IF NOT EXISTS payment_mode TEXT NOT NULL DEFAULT 'Cash'");
@@ -754,7 +757,7 @@ export class PostgresStorage implements IStorage {
 
     // 1. Get all bills for this patient to restore medicine stock
     const { rows: patientBills } = await pool.query<DbBillRow>(
-      "SELECT * FROM bills WHERE patient_id = $1",
+      "SELECT * FROM bills WHERE patient_id = $1 AND deleted_at IS NULL",
       [dbId]
     );
 
@@ -1091,6 +1094,7 @@ export class PostgresStorage implements IStorage {
       `SELECT id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount
        FROM bills
+       WHERE deleted_at IS NULL
        ORDER BY date DESC`
     );
     const bills = rows.map(mapBill);
@@ -1111,7 +1115,7 @@ export class PostgresStorage implements IStorage {
       `SELECT id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount
        FROM bills
-       WHERE id = $1`,
+       WHERE id = $1 AND deleted_at IS NULL`,
       [dbId]
     );
     const bill = rows[0] ? mapBill(rows[0]) : undefined;
@@ -1362,7 +1366,7 @@ export class PostgresStorage implements IStorage {
             final_amount = $11,
             amount_paid = $12,
             pending_amount = $13
-       WHERE id = $1
+       WHERE id = $1 AND deleted_at IS NULL
        RETURNING id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount`,
       [
@@ -1384,7 +1388,7 @@ export class PostgresStorage implements IStorage {
     const bill = rows[0] ? mapBill(rows[0]) : undefined;
     if (bill) {
       this.cache.invalidate("bills");
-      this.cache.invalidate(`bill: ${ bill.id } `);
+      this.cache.invalidate("bill:");
     }
     return bill;
   }
@@ -1396,7 +1400,7 @@ export class PostgresStorage implements IStorage {
       `UPDATE bills
        SET amount_paid = $2,
             pending_amount = GREATEST(0, final_amount - $2)
-       WHERE id = $1
+       WHERE id = $1 AND deleted_at IS NULL
        RETURNING id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount`,
       [dbId, amountPaid]
@@ -1404,7 +1408,7 @@ export class PostgresStorage implements IStorage {
     const bill = rows[0] ? mapBill(rows[0]) : undefined;
     if (bill) {
       this.cache.invalidate("bills");
-      this.cache.invalidate(`bill: ${ bill.id } `);
+      this.cache.invalidate("bill:");
     }
     return bill;
   }
@@ -1412,11 +1416,16 @@ export class PostgresStorage implements IStorage {
   async deleteBill(id: string): Promise<boolean> {
     await this.waitForReady();
     const dbId = this.convertId("bills", id);
-    const result = await pool.query("DELETE FROM bills WHERE id = $1", [dbId]);
+    // Soft delete: keep the row for records, hide it from every read
+    const result = await pool.query(
+      "UPDATE bills SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
+      [dbId]
+    );
     const success = (result.rowCount ?? 0) > 0;
     if (success) {
       this.cache.invalidate("bills");
-      this.cache.invalidate(`bill: ${ normalizeId(id) } `);
+      this.cache.invalidate("bill:");
+      this.cache.invalidate("payment_ledgers");
     }
     return success;
   }
@@ -1529,7 +1538,7 @@ export class PostgresStorage implements IStorage {
   // ==================== PAGINATION METHODS ====================
 
   async getPatientsPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Patient[]; total: number }> {
     await this.waitForReady();
@@ -1549,7 +1558,7 @@ export class PostgresStorage implements IStorage {
   }
 
   async getMedicinesPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Medicine[]; total: number }> {
     await this.waitForReady();
@@ -1569,7 +1578,7 @@ export class PostgresStorage implements IStorage {
   }
 
   async getTreatmentsPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Treatment[]; total: number }> {
     await this.waitForReady();
@@ -1589,12 +1598,12 @@ export class PostgresStorage implements IStorage {
   }
 
   async getBillsPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Bill[]; total: number }> {
     await this.waitForReady();
     const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM bills"
+      "SELECT COUNT(*) as count FROM bills WHERE deleted_at IS NULL"
     );
     const total = parseInt(countResult[0]?.count || "0", 10);
 
@@ -1602,6 +1611,7 @@ export class PostgresStorage implements IStorage {
       `SELECT id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount
        FROM bills
+       WHERE deleted_at IS NULL
        ORDER BY date DESC
        LIMIT $1 OFFSET $2`,
       [limit, offset]
@@ -1611,7 +1621,7 @@ export class PostgresStorage implements IStorage {
   }
 
   async getExpensesPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Expense[]; total: number }> {
     await this.waitForReady();
@@ -1785,7 +1795,9 @@ export class PostgresStorage implements IStorage {
       return cached;
     }
     const { rows } = await pool.query<DbPaymentLedgerRow>(
-      `SELECT id, bill_id, patient_id, amount, date, payment_mode FROM payment_ledger ORDER BY date DESC`
+      `SELECT id, bill_id, patient_id, amount, date, payment_mode FROM payment_ledger pl
+       WHERE NOT EXISTS (SELECT 1 FROM bills b WHERE b.id = pl.bill_id AND b.deleted_at IS NOT NULL)
+       ORDER BY date DESC`
     );
     const ledgers = rows.map(mapPaymentLedger);
     this.cache.set("payment_ledgers", ledgers);
@@ -1833,7 +1845,7 @@ export class PostgresStorage implements IStorage {
   }
 
   async getLeadsPaginated(
-    limit: number = 50,
+    limit: number | null = null,
     offset: number = 0
   ): Promise<{ data: Lead[]; total: number }> {
     await this.waitForReady();

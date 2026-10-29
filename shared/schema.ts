@@ -244,9 +244,9 @@ export interface MedicineReport {
 
 // Pagination Schema
 export const paginationSchema = z.object({
-  // Increase default and maximum limits to allow larger page sizes when needed.
-  // Be cautious: very large limits can increase DB load; use sensible bounds for your workload.
-  limit: z.coerce.number().int().positive().max(1000).default(1000),
+  // No default: pages fetch whole lists and filter client-side, so a default cap
+  // silently hid the oldest records once a table grew past it.
+  limit: z.coerce.number().int().positive().max(1000).optional(),
   offset: z.coerce.number().int().nonnegative().default(0),
 });
 

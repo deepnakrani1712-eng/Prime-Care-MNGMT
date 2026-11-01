@@ -67,7 +67,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Bill, Medicine, Patient, Treatment, BillMedicineItem, BillTreatmentItem } from "@shared/schema";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, updateCachedBills } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { extractPaginatedData } from "@/lib/utils";
 import { format, startOfMonth, endOfMonth, isWithinInterval, subMonths } from "date-fns";
@@ -140,10 +140,13 @@ export default function BillingManage() {
       if (typeof setAmount === "number") body.setAmount = setAmount;
       else if (typeof addAmount === "number") body.addAmount = addAmount;
       if (paymentMode) body.paymentMode = paymentMode;
-      return await apiRequest("PATCH", `/api/bills/${billId}/payment`, body);
+      const res = await apiRequest("PATCH", `/api/bills/${billId}/payment`, body);
+      return (await res.json()) as Bill;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
+    onSuccess: (updated) => {
+      updateCachedBills((list) => list.map((b) => (b.id === updated.id ? updated : b)));
+      // The payment adds a ledger entry; refresh revenue figures next time they're shown
+      queryClient.invalidateQueries({ queryKey: ["/api/payment-ledgers"] });
       toast({
         title: "Payment Updated",
         description: "Payment has been recorded successfully.",
@@ -177,7 +180,7 @@ export default function BillingManage() {
 
       if (!billToEdit) throw new Error("Bill not found");
 
-      return await apiRequest("PATCH", `/api/bills/${billId}`, {
+      const res = await apiRequest("PATCH", `/api/bills/${billId}`, {
         patientId: billToEdit.patientId,
         date: billToEdit.date,
         treatments,
@@ -189,9 +192,10 @@ export default function BillingManage() {
         finalAmount: billToEdit.discount > 0 ? grandTotal - (grandTotal * billToEdit.discount / 100) : grandTotal,
         amountPaid: billToEdit.amountPaid,
       });
+      return (await res.json()) as Bill;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
+    onSuccess: (updated) => {
+      updateCachedBills((list) => list.map((b) => (b.id === updated.id ? updated : b)));
       queryClient.invalidateQueries({ queryKey: ["/api/medicines"] });
       toast({
         title: "Bill Updated",
@@ -215,9 +219,11 @@ export default function BillingManage() {
     mutationFn: async (id: string) => {
       return await apiRequest("DELETE", `/api/bills/${id}`);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
+    onSuccess: (_, id) => {
+      updateCachedBills((list) => list.filter((b) => b.id !== id));
       queryClient.invalidateQueries({ queryKey: ["/api/medicines"] });
+      // The deleted bill's payments drop out of revenue figures
+      queryClient.invalidateQueries({ queryKey: ["/api/payment-ledgers"] });
       toast({
         title: "Bill Deleted",
         description: "Bill has been removed successfully.",

@@ -287,7 +287,10 @@ export async function registerRoutes(
       res.set({
         "Content-Type": photo.mimeType,
         "Content-Length": bytes.byteLength.toString(),
-        "Cache-Control": "private, no-store",
+        // A photo id always points to the same image, so the browser can keep it
+        // instead of re-downloading through R2 on every visit. "private" keeps it
+        // out of shared/proxy caches.
+        "Cache-Control": "private, max-age=604800, immutable",
         "Content-Disposition": `inline; filename="${photo.fileName}"`,
         "X-Content-Type-Options": "nosniff",
       });

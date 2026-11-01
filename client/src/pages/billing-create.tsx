@@ -20,13 +20,14 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import type {
+  Bill,
   Patient,
   Medicine,
   Treatment,
   BillMedicineItem,
   BillTreatmentItem,
 } from "@shared/schema";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, updateCachedBills } from "@/lib/queryClient";
 import { extractPaginatedData } from "@/lib/utils";
 import { format } from "date-fns";
 
@@ -98,7 +99,7 @@ export default function BillingCreate() {
       const finalAmount = treatmentTotal + medicineNetTotal; // Net Total
       const paid = parseFloat(amountPaid) || 0;
 
-      return await apiRequest("POST", "/api/bills", {
+      const res = await apiRequest("POST", "/api/bills", {
         patientId: selectedPatient.id,
         date: billDate,
         treatments: selectedTreatments,
@@ -113,17 +114,19 @@ export default function BillingCreate() {
         amountPaid: paid,
         paymentMode: paid > 0 ? paymentMode : undefined,
       });
+      return (await res.json()) as Bill;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
+    onSuccess: (bill) => {
+      // Add the new bill to the loaded list instead of reloading the whole app,
+      // which re-downloaded every bill (~1 MB) on the next Bills/Dashboard visit.
+      updateCachedBills((list) => [bill, ...list]);
       queryClient.invalidateQueries({ queryKey: ["/api/medicines"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/payment-ledgers"] });
       toast({
         title: "Bill Created",
         description: "Bill has been saved successfully.",
       });
       resetForm();
-      // Force page reload as requested
-      window.location.reload();
     },
     onError: (error: Error) => {
       toast({

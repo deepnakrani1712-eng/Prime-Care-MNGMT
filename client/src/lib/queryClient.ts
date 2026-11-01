@@ -1,4 +1,5 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import type { Bill } from "@shared/schema";
 
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
@@ -55,3 +56,15 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+// Patch the already-loaded bill list in place. The full list is ~1 MB, so
+// re-downloading it after every payment, edit or new bill made the app slow.
+export function updateCachedBills(update: (bills: Bill[]) => Bill[]) {
+  queryClient.setQueryData(["/api/bills"], (old: unknown) => {
+    if (!old) return old; // Not loaded yet; it will be fetched fresh when first needed
+    if (Array.isArray(old)) return update(old);
+    const page = old as { data?: Bill[] };
+    const data = update(page.data ?? []);
+    return { ...page, data, total: data.length };
+  });
+}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { Search, Users, Calendar, TrendingUp, AlertCircle, ChevronRight, Phone, ChevronDown, Receipt } from "lucide-react";
@@ -101,6 +101,33 @@ export default function Dashboard() {
   });
   const paymentLedgers = Array.isArray(paymentLedgersResponse) ? paymentLedgersResponse : [];
 
+  // Per-patient lookups built once per data load, instead of scanning every
+  // visit and appointment for each patient on every render and keystroke.
+  const { lastVisitByPatient, nextVisitByPatient, nextVisitFromTomorrowByPatient } = useMemo(() => {
+    const todayStart = new Date(new Date().setHours(0, 0, 0, 0));
+    const tomorrowStart = new Date(new Date().setHours(24, 0, 0, 0));
+    const lastVisit = new Map<string, Visit>();
+    for (const v of visits) {
+      const current = lastVisit.get(v.patientId);
+      if (!current || new Date(v.date) > new Date(current.date)) lastVisit.set(v.patientId, v);
+    }
+    const next = new Map<string, Appointment>();
+    const nextFromTomorrow = new Map<string, Appointment>();
+    for (const a of appointments as Appointment[]) {
+      if (a.status !== "Scheduled") continue;
+      const date = new Date(a.date);
+      if (date >= todayStart) {
+        const current = next.get(a.patientId);
+        if (!current || date < new Date(current.date)) next.set(a.patientId, a);
+      }
+      if (date >= tomorrowStart) {
+        const current = nextFromTomorrow.get(a.patientId);
+        if (!current || date < new Date(current.date)) nextFromTomorrow.set(a.patientId, a);
+      }
+    }
+    return { lastVisitByPatient: lastVisit, nextVisitByPatient: next, nextVisitFromTomorrowByPatient: nextFromTomorrow };
+  }, [visits, appointments]);
+
   const pendingBills = bills.filter((bill) => bill.pendingAmount > 0);
 
   // Get selected date string
@@ -188,30 +215,18 @@ export default function Dashboard() {
         )
         // Sort by last visit date (most recent first)
         .sort((a, b) => {
-          const aVisits = visits.filter((v) => v.patientId === a.id);
-          const bVisits = visits.filter((v) => v.patientId === b.id);
-          const aLastVisit = aVisits.length > 0 ? Math.max(...aVisits.map(v => new Date(v.date).getTime())) : 0;
-          const bLastVisit = bVisits.length > 0 ? Math.max(...bVisits.map(v => new Date(v.date).getTime())) : 0;
+          const aLast = lastVisitByPatient.get(a.id);
+          const bLast = lastVisitByPatient.get(b.id);
+          const aLastVisit = aLast ? new Date(aLast.date).getTime() : 0;
+          const bLastVisit = bLast ? new Date(bLast.date).getTime() : 0;
           return bLastVisit - aLastVisit; // Most recent first
         });
     } else if (patientFilter === "upcoming") {
       basePatients = filteredPatients
-        .filter((patient) => {
-          const nextVisit = appointments
-            .filter(a => a.patientId === patient.id && a.status === "Scheduled")
-            .find(a => new Date(a.date) >= new Date(new Date().setHours(24, 0, 0, 0))); // Start from tomorrow
-          return !!nextVisit;
-        })
+        .filter((patient) => nextVisitFromTomorrowByPatient.has(patient.id)) // Start from tomorrow
         .sort((a, b) => {
-          const aNextVisit = appointments
-            .filter(ap => ap.patientId === a.id && ap.status === "Scheduled")
-            .sort((ap1, ap2) => new Date(ap1.date).getTime() - new Date(ap2.date).getTime())
-            .find(ap => new Date(ap.date) >= new Date(new Date().setHours(24, 0, 0, 0)));
-
-          const bNextVisit = appointments
-            .filter(ap => ap.patientId === b.id && ap.status === "Scheduled")
-            .sort((ap1, ap2) => new Date(ap1.date).getTime() - new Date(ap2.date).getTime())
-            .find(ap => new Date(ap.date) >= new Date(new Date().setHours(24, 0, 0, 0)));
+          const aNextVisit = nextVisitFromTomorrowByPatient.get(a.id);
+          const bNextVisit = nextVisitFromTomorrowByPatient.get(b.id);
 
           if (!aNextVisit) return 1;
           if (!bNextVisit) return -1;
@@ -714,16 +729,10 @@ export default function Dashboard() {
                   const hasPending = patientBills.some((b) => b.pendingAmount > 0);
 
                   // Get last visit date for this patient
-                  const patientVisits = visits.filter((v) => v.patientId === patient.id);
-                  const lastVisit = patientVisits.length > 0
-                    ? patientVisits.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0]
-                    : null;
+                  const lastVisit = lastVisitByPatient.get(patient.id) ?? null;
 
                   // Get next scheduled visit
-                  const nextVisit = appointments
-                    .filter(a => a.patientId === patient.id && a.status === "Scheduled")
-                    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-                    .find(a => new Date(a.date) >= new Date(new Date().setHours(0, 0, 0, 0)));
+                  const nextVisit = nextVisitByPatient.get(patient.id);
 
                   return (
                     <Link

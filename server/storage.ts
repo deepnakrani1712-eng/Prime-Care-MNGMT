@@ -622,6 +622,14 @@ export class PostgresStorage implements IStorage {
     return numericId;
   }
 
+  // Whole-list requests already know their size, so only paged requests pay
+  // for a separate COUNT round trip to the database.
+  private async countRows(countSql: string, limit: number | null, offset: number, fetched: number): Promise<number> {
+    if (limit === null) return offset + fetched;
+    const { rows } = await pool.query<{ count: string }>(countSql);
+    return parseInt(rows[0]?.count || "0", 10);
+  }
+
   // Patients
   async getPatients(): Promise<Patient[]> {
     await this.waitForReady();
@@ -1542,11 +1550,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Patient[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM patients"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbPatientRow>(
       `SELECT id, name, phone, registration_date FROM patients 
        ORDER BY registration_date DESC 
@@ -1554,6 +1557,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapPatient);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM patients", limit, offset, data.length);
     return { data, total };
   }
 
@@ -1562,11 +1566,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Medicine[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM medicines"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbMedicineRow>(
       `SELECT id, name, purchase_cost, selling_price, quantity FROM medicines 
        ORDER BY name ASC 
@@ -1574,6 +1573,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapMedicine);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM medicines", limit, offset, data.length);
     return { data, total };
   }
 
@@ -1582,11 +1582,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Treatment[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM treatments"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbTreatmentRow>(
       `SELECT id, name, default_price FROM treatments 
        ORDER BY name ASC 
@@ -1594,6 +1589,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapTreatment);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM treatments", limit, offset, data.length);
     return { data, total };
   }
 
@@ -1602,11 +1598,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Bill[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM bills WHERE deleted_at IS NULL"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbBillRow>(
       `SELECT id, patient_id, patient_name, date, treatments, medicines,
             treatment_total, medicine_total, grand_total, discount, final_amount, amount_paid, pending_amount
@@ -1617,6 +1608,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapBill);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM bills WHERE deleted_at IS NULL", limit, offset, data.length);
     return { data, total };
   }
 
@@ -1625,11 +1617,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Expense[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM expenses"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbExpenseRow>(
       `SELECT id, description, amount, date, category FROM expenses 
        ORDER BY date DESC 
@@ -1637,6 +1624,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapExpense);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM expenses", limit, offset, data.length);
     return { data, total };
   }
 
@@ -1849,11 +1837,6 @@ export class PostgresStorage implements IStorage {
     offset: number = 0
   ): Promise<{ data: Lead[]; total: number }> {
     await this.waitForReady();
-    const { rows: countResult } = await pool.query<{ count: string }>(
-      "SELECT COUNT(*) as count FROM leads"
-    );
-    const total = parseInt(countResult[0]?.count || "0", 10);
-
     const { rows } = await pool.query<DbLeadRow>(
       `SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads 
        ORDER BY created_at DESC 
@@ -1861,6 +1844,7 @@ export class PostgresStorage implements IStorage {
       [limit, offset]
     );
     const data = rows.map(mapLead);
+    const total = await this.countRows("SELECT COUNT(*) as count FROM leads", limit, offset, data.length);
     return { data, total };
   }
 

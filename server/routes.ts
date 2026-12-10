@@ -13,6 +13,7 @@ import {
   insertAppointmentSchema,
   paginationSchema,
   insertLeadSchema,
+  updateLeadSchema,
   insertUserSchema,
   updateUserSchema,
   patientPhotoUploadSchema,
@@ -79,8 +80,12 @@ export async function registerRoutes(
       return next();
     }
     
-    // Marketing users can only access /api/leads endpoints
-    if (req.user.role === "marketing" && req.originalUrl.startsWith("/api/leads")) {
+    // Marketing users can access /api/leads endpoints and read-only GET /api/treatments
+    if (
+      req.user.role === "marketing" &&
+      (req.originalUrl.startsWith("/api/leads") ||
+        (req.method === "GET" && req.originalUrl.startsWith("/api/treatments")))
+    ) {
       return next();
     }
     
@@ -362,7 +367,7 @@ export async function registerRoutes(
         await deletePhotoObjects(photos.map((photo) => photo.storageKey));
       }
 
-      const deleted = await storage.deletePatient(req.params.id);
+      const deleted = await storage.deletePatient(req.params.id, (req.user as any)?.username);
       if (!deleted) {
         return res.status(404).json({ error: "Patient not found" });
       }
@@ -730,6 +735,16 @@ export async function registerRoutes(
     }
   });
 
+  // Audit trail of deleted bills (snapshot taken at deletion time)
+  app.get("/api/bills-deleted", async (_req, res) => {
+    try {
+      res.json(await storage.getDeletedBills());
+    } catch (error) {
+      console.error("Fetch deleted bills error:", error);
+      res.status(500).json({ error: "Failed to fetch deleted bills" });
+    }
+  });
+
   app.delete("/api/bills/:id", async (req, res) => {
     try {
       const bill = await storage.getBill(req.params.id);
@@ -738,7 +753,7 @@ export async function registerRoutes(
       }
 
       // Soft delete first so a repeated request can't restore stock twice
-      const deleted = await storage.deleteBill(req.params.id);
+      const deleted = await storage.deleteBill(req.params.id, (req.user as any)?.username);
       if (!deleted) {
         return res.status(404).json({ error: "Bill not found" });
       }
@@ -954,7 +969,7 @@ export async function registerRoutes(
 
   app.patch("/api/leads/:id", async (req, res) => {
     try {
-      const validated = insertLeadSchema.parse(req.body);
+      const validated = updateLeadSchema.parse(req.body);
       const lead = await storage.updateLead(req.params.id, validated);
       if (!lead) {
         return res.status(404).json({ error: "Lead not found" });

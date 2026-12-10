@@ -9,6 +9,7 @@ import {
   type Treatment,
   type InsertTreatment,
   type Bill,
+  type DeletedBill,
   type InsertBill,
   type Expense,
   type InsertExpense,
@@ -19,7 +20,9 @@ import {
   type PaymentLedger,
   type InsertPaymentLedger,
   type Lead,
+  type LeadFollowUp,
   type InsertLead,
+  type UpdateLead,
   type User,
   type InsertUser,
   type UpdateUser,
@@ -45,7 +48,7 @@ export interface IStorage {
   getPatient(id: string): Promise<Patient | undefined>;
   createPatient(patient: InsertPatient): Promise<Patient>;
   updatePatient(id: string, patient: InsertPatient): Promise<Patient | undefined>;
-  deletePatient(id: string): Promise<boolean>;
+  deletePatient(id: string, deletedBy?: string): Promise<boolean>;
 
   // Patient photos
   getPatientPhotos(patientId: string): Promise<StoredPatientPhoto[]>;
@@ -82,7 +85,8 @@ export interface IStorage {
   updateBill(id: string, bill: InsertBill, patientName: string): Promise<Bill | undefined>;
   updateBillPayment(id: string, amountPaid: number): Promise<Bill | undefined>;
   updatePatientBillsName(patientId: string, patientName: string): Promise<void>;
-  deleteBill(id: string): Promise<boolean>;
+  deleteBill(id: string, deletedBy?: string): Promise<boolean>;
+  getDeletedBills(): Promise<DeletedBill[]>;
 
   // Expenses
   getExpenses(): Promise<Expense[]>;
@@ -109,7 +113,7 @@ export interface IStorage {
   getLeadsPaginated(limit: number | null, offset: number): Promise<{ data: Lead[]; total: number }>;
   getLead(id: string): Promise<Lead | undefined>;
   createLead(lead: InsertLead): Promise<Lead>;
-  updateLead(id: string, lead: InsertLead): Promise<Lead | undefined>;
+  updateLead(id: string, lead: UpdateLead): Promise<Lead | undefined>;
   deleteLead(id: string): Promise<boolean>;
 
   // Users/Auth
@@ -220,6 +224,11 @@ type DbLeadRow = {
   status: string;
   source: string;
   notes: string | null;
+  inquiry_reason: string | null;
+  inquiry_date: string | null;
+  follow_up_1: string | null;
+  follow_up_2: string | null;
+  follow_ups: LeadFollowUp[] | string | null;
   created_at: string;
   converted_patient_id: string | number | null;
 };
@@ -239,6 +248,11 @@ const createTableStatements = [
     status TEXT NOT NULL DEFAULT 'warm',
     source TEXT NOT NULL DEFAULT 'other',
     notes TEXT NOT NULL DEFAULT '',
+    inquiry_reason TEXT NOT NULL DEFAULT '',
+    inquiry_date TEXT NOT NULL DEFAULT '',
+    follow_up_1 TEXT NOT NULL DEFAULT '',
+    follow_up_2 TEXT NOT NULL DEFAULT '',
+    follow_ups JSONB NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     converted_patient_id TEXT
   )`,
@@ -322,6 +336,27 @@ const createTableStatements = [
     payment_mode TEXT NOT NULL DEFAULT 'Cash'
   )`,
   `CREATE INDEX IF NOT EXISTS payment_ledger_date_idx ON payment_ledger(date)`,
+  // Audit trail: a full snapshot of every bill at the moment it is deleted.
+  `CREATE TABLE IF NOT EXISTS deleted_bills (
+    bill_id TEXT NOT NULL,
+    patient_id TEXT,
+    patient_name TEXT NOT NULL,
+    date TEXT NOT NULL,
+    treatments JSONB NOT NULL,
+    medicines JSONB NOT NULL,
+    treatment_total DOUBLE PRECISION NOT NULL,
+    medicine_total DOUBLE PRECISION NOT NULL,
+    grand_total DOUBLE PRECISION NOT NULL,
+    discount DOUBLE PRECISION DEFAULT 0,
+    final_amount DOUBLE PRECISION DEFAULT 0,
+    amount_paid DOUBLE PRECISION NOT NULL,
+    pending_amount DOUBLE PRECISION NOT NULL,
+    payments JSONB NOT NULL DEFAULT '[]',
+    delete_reason TEXT NOT NULL DEFAULT 'Bill deleted',
+    deleted_by TEXT NOT NULL DEFAULT 'unknown',
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS deleted_bills_deleted_at_idx ON deleted_bills(deleted_at)`,
 ];
 
 async function ensureTables(): Promise<void> {
@@ -375,6 +410,13 @@ async function ensureTables(): Promise<void> {
 
   // Migration for payment_mode
   await pool.query("ALTER TABLE payment_ledger ADD COLUMN IF NOT EXISTS payment_mode TEXT NOT NULL DEFAULT 'Cash'");
+
+  // Migration for inline CRM lead columns
+  await pool.query("ALTER TABLE leads ADD COLUMN IF NOT EXISTS inquiry_reason TEXT NOT NULL DEFAULT ''");
+  await pool.query("ALTER TABLE leads ADD COLUMN IF NOT EXISTS inquiry_date TEXT NOT NULL DEFAULT ''");
+  await pool.query("ALTER TABLE leads ADD COLUMN IF NOT EXISTS follow_up_1 TEXT NOT NULL DEFAULT ''");
+  await pool.query("ALTER TABLE leads ADD COLUMN IF NOT EXISTS follow_up_2 TEXT NOT NULL DEFAULT ''");
+  await pool.query("ALTER TABLE leads ADD COLUMN IF NOT EXISTS follow_ups JSONB NOT NULL DEFAULT '[]'");
 
   // Backfill payment_ledger
   const { rowCount } = await pool.query("SELECT 1 FROM payment_ledger LIMIT 1");
@@ -569,16 +611,48 @@ const mapPaymentLedger = (row: DbPaymentLedgerRow): PaymentLedger => ({
   paymentMode: (row.payment_mode || "Cash") as "Cash" | "Online",
 });
 
-const mapLead = (row: DbLeadRow): Lead => ({
-  id: normalizeId(row.id),
-  name: row.name,
-  phone: row.phone,
-  status: row.status as "hot" | "warm" | "cold" | "lost" | "converted",
-  source: row.source,
-  notes: row.notes,
-  createdAt: row.created_at,
-  convertedPatientId: row.converted_patient_id ? normalizeId(row.converted_patient_id) : null,
-});
+const parseLeadFollowUps = (raw: LeadFollowUp[] | string | null | undefined): LeadFollowUp[] => {
+  let list: unknown = raw ?? [];
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      list = [];
+    }
+  }
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  return list.map((item: any) => ({
+    date: typeof item?.date === "string" ? item.date : "",
+    note: typeof item?.note === "string" ? item.note : "",
+  }));
+};
+
+const mapLead = (row: DbLeadRow): Lead => {
+  let followUps = parseLeadFollowUps(row.follow_ups);
+  if (followUps.length === 0 && (row.follow_up_1 || row.follow_up_2)) {
+    followUps = [
+      { date: "", note: row.follow_up_1 || "" },
+      ...(row.follow_up_2 ? [{ date: "", note: row.follow_up_2 }] : []),
+    ];
+  }
+  return {
+    id: normalizeId(row.id),
+    name: row.name,
+    phone: row.phone,
+    status: row.status as "hot" | "warm" | "cold" | "lost" | "converted",
+    source: row.source,
+    notes: row.notes,
+    inquiryReason: row.inquiry_reason || "",
+    inquiryDate: row.inquiry_date || (row.created_at ? row.created_at.slice(0, 10) : ""),
+    followUp1: followUps[0]?.note ?? row.follow_up_1 ?? "",
+    followUp2: followUps[1]?.note ?? row.follow_up_2 ?? "",
+    followUps,
+    createdAt: row.created_at,
+    convertedPatientId: row.converted_patient_id ? normalizeId(row.converted_patient_id) : null,
+  };
+};
 
 export class PostgresStorage implements IStorage {
   private ready: Promise<void>;
@@ -759,7 +833,7 @@ export class PostgresStorage implements IStorage {
     return patient;
   }
 
-  async deletePatient(id: string): Promise<boolean> {
+  async deletePatient(id: string, deletedBy = "unknown"): Promise<boolean> {
     await this.waitForReady();
     const dbId = this.convertId("patients", id);
 
@@ -786,9 +860,22 @@ export class PostgresStorage implements IStorage {
     // 3. Delete photo metadata. Photo objects are removed by the route before this method runs.
     await pool.query("DELETE FROM patient_photos WHERE patient_id = $1", [normalizeId(id)]);
 
-    // 4. Delete patient (Cascade will delete bills and visits)
-    const result = await pool.query("DELETE FROM patients WHERE id = $1", [dbId]);
-    const success = (result.rowCount ?? 0) > 0;
+    // 4. Archive the patient's bills for the audit trail, then delete the patient
+    // (Cascade will delete bills and visits)
+    const client = await pool.connect();
+    let success = false;
+    try {
+      await client.query("BEGIN");
+      await this.archiveBills(client, "patient_id", dbId, "Patient deleted", deletedBy);
+      const result = await client.query("DELETE FROM patients WHERE id = $1", [dbId]);
+      success = (result.rowCount ?? 0) > 0;
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
 
     if (success) {
       this.cache.invalidate("patients");
@@ -1421,21 +1508,94 @@ export class PostgresStorage implements IStorage {
     return bill;
   }
 
-  async deleteBill(id: string): Promise<boolean> {
+  // Copies bills (and their payment ledger entries, which cascade away with the bill) into deleted_bills.
+  private async archiveBills(
+    client: { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> },
+    where: "id" | "patient_id",
+    dbId: string | number,
+    reason: string,
+    deletedBy: string
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO deleted_bills (
+         bill_id, patient_id, patient_name, date, treatments, medicines,
+         treatment_total, medicine_total, grand_total, discount, final_amount,
+         amount_paid, pending_amount, payments, delete_reason, deleted_by
+       )
+       SELECT b.id::text, b.patient_id::text, b.patient_name, b.date, b.treatments, b.medicines,
+              b.treatment_total, b.medicine_total, b.grand_total, b.discount, b.final_amount,
+              b.amount_paid, b.pending_amount,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('amount', p.amount, 'date', p.date, 'paymentMode', p.payment_mode) ORDER BY p.date)
+                FROM payment_ledger p WHERE p.bill_id = b.id
+              ), '[]'::jsonb),
+              $2, $3
+       FROM bills b WHERE b.${where} = $1 AND b.deleted_at IS NULL`,
+      [dbId, reason, deletedBy]
+    );
+  }
+
+  async deleteBill(id: string, deletedBy = "unknown"): Promise<boolean> {
     await this.waitForReady();
     const dbId = this.convertId("bills", id);
-    // Soft delete: keep the row for records, hide it from every read
-    const result = await pool.query(
-      "UPDATE bills SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
-      [dbId]
-    );
-    const success = (result.rowCount ?? 0) > 0;
+    const client = await pool.connect();
+    let success = false;
+    try {
+      await client.query("BEGIN");
+      await this.archiveBills(client, "id", dbId, "Bill deleted", deletedBy);
+      // Soft delete: keep the row for records, hide it from every read
+      const result = await client.query(
+        "UPDATE bills SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
+        [dbId]
+      );
+      success = (result.rowCount ?? 0) > 0;
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
     if (success) {
       this.cache.invalidate("bills");
       this.cache.invalidate("bill:");
       this.cache.invalidate("payment_ledgers");
     }
     return success;
+  }
+
+  async getDeletedBills(): Promise<DeletedBill[]> {
+    await this.waitForReady();
+    const { rows } = await pool.query(
+      "SELECT * FROM deleted_bills ORDER BY deleted_at DESC"
+    );
+    return rows.map((row) => {
+      const finalAmount = Number(row.final_amount) || Number(row.grand_total) || 0;
+      const amountPaid = Number(row.amount_paid) || 0;
+      const pendingAmount = Number(row.pending_amount) || 0;
+      const paymentStatus: DeletedBill["paymentStatus"] =
+        pendingAmount <= 0 ? "Paid" : amountPaid > 0 ? "Partial" : "Pending";
+      return {
+        id: String(row.bill_id),
+        patientId: row.patient_id ? String(row.patient_id) : "",
+        patientName: row.patient_name,
+        date: row.date,
+        treatments: row.treatments,
+        medicines: row.medicines,
+        treatmentTotal: Number(row.treatment_total),
+        medicineTotal: Number(row.medicine_total),
+        grandTotal: Number(row.grand_total),
+        discount: Number(row.discount) || 0,
+        finalAmount,
+        amountPaid,
+        pendingAmount,
+        paymentStatus,
+        deletedAt: new Date(row.deleted_at).toISOString(),
+        deletedBy: row.deleted_by,
+        deleteReason: row.delete_reason,
+        payments: row.payments ?? [],
+      };
+    });
   }
 
   async updatePatientBillsName(patientId: string, patientName: string): Promise<void> {
@@ -1825,7 +1985,9 @@ export class PostgresStorage implements IStorage {
       return cached;
     }
     const { rows } = await pool.query<DbLeadRow>(
-      "SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads ORDER BY created_at DESC"
+      `SELECT id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id
+       FROM leads
+       ORDER BY created_at DESC`
     );
     const leads = rows.map(mapLead);
     this.cache.set("leads", leads);
@@ -1838,7 +2000,8 @@ export class PostgresStorage implements IStorage {
   ): Promise<{ data: Lead[]; total: number }> {
     await this.waitForReady();
     const { rows } = await pool.query<DbLeadRow>(
-      `SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads 
+      `SELECT id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id
+       FROM leads 
        ORDER BY created_at DESC 
        LIMIT $1 OFFSET $2`,
       [limit, offset]
@@ -1858,7 +2021,8 @@ export class PostgresStorage implements IStorage {
     }
     const dbId = this.convertId("leads", id);
     const { rows } = await pool.query<DbLeadRow>(
-      "SELECT id, name, phone, status, source, notes, created_at, converted_patient_id FROM leads WHERE id = $1",
+      `SELECT id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id
+       FROM leads WHERE id = $1`,
       [dbId]
     );
     const lead = rows[0] ? mapLead(rows[0]) : undefined;
@@ -1872,18 +2036,55 @@ export class PostgresStorage implements IStorage {
     await this.waitForReady();
     const useNumericId = this.usesNumericId("leads");
     const query = useNumericId
-      ? `INSERT INTO leads (name, phone, status, source, notes, created_at, converted_patient_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`
-      : `INSERT INTO leads (id, name, phone, status, source, notes, created_at, converted_patient_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`;
+      ? `INSERT INTO leads (name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id`
+      : `INSERT INTO leads (id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id`;
 
     const createdAt = new Date().toISOString();
+    const inquiryDate = insertLead.inquiryDate || createdAt.slice(0, 10);
+    let followUps = parseLeadFollowUps(insertLead.followUps);
+    if (followUps.length === 0 && (insertLead.followUp1 || insertLead.followUp2)) {
+      followUps = [
+        { date: "", note: insertLead.followUp1 || "" },
+        ...(insertLead.followUp2 ? [{ date: "", note: insertLead.followUp2 }] : []),
+      ];
+    }
+    const followUp1 = followUps[0]?.note ?? insertLead.followUp1 ?? "";
+    const followUp2 = followUps[1]?.note ?? insertLead.followUp2 ?? "";
     const dbPatientId = insertLead.convertedPatientId ? this.convertId("patients", insertLead.convertedPatientId) : null;
     const params = useNumericId
-      ? [insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", createdAt, dbPatientId]
-      : [randomUUID(), insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", createdAt, dbPatientId];
+      ? [
+          insertLead.name,
+          insertLead.phone || null,
+          insertLead.status,
+          insertLead.source || "other",
+          insertLead.notes || "",
+          insertLead.inquiryReason || "",
+          inquiryDate,
+          followUp1,
+          followUp2,
+          JSON.stringify(followUps),
+          createdAt,
+          dbPatientId,
+        ]
+      : [
+          randomUUID(),
+          insertLead.name,
+          insertLead.phone || null,
+          insertLead.status,
+          insertLead.source || "other",
+          insertLead.notes || "",
+          insertLead.inquiryReason || "",
+          inquiryDate,
+          followUp1,
+          followUp2,
+          JSON.stringify(followUps),
+          createdAt,
+          dbPatientId,
+        ];
 
     const { rows } = await pool.query<DbLeadRow>(query, params);
     const lead = mapLead(rows[0]);
@@ -1891,17 +2092,63 @@ export class PostgresStorage implements IStorage {
     return lead;
   }
 
-  async updateLead(id: string, insertLead: InsertLead): Promise<Lead | undefined> {
+  async updateLead(id: string, patchLead: UpdateLead): Promise<Lead | undefined> {
     await this.waitForReady();
+    const existing = await this.getLead(id);
+    if (!existing) {
+      return undefined;
+    }
+
     const dbId = this.convertId("leads", id);
-    const dbPatientId = insertLead.convertedPatientId ? this.convertId("patients", insertLead.convertedPatientId) : null;
+    const nextName = patchLead.name !== undefined ? patchLead.name : existing.name;
+    const nextPhone = patchLead.phone !== undefined ? (patchLead.phone || null) : existing.phone;
+    const nextStatus = patchLead.status !== undefined ? patchLead.status : existing.status;
+    const nextSource = patchLead.source !== undefined ? (patchLead.source || "other") : existing.source;
+    const nextNotes = patchLead.notes !== undefined ? (patchLead.notes ?? "") : (existing.notes || "");
+    const nextInquiryReason = patchLead.inquiryReason !== undefined ? (patchLead.inquiryReason ?? "") : existing.inquiryReason;
+    const nextInquiryDate = patchLead.inquiryDate !== undefined ? (patchLead.inquiryDate ?? "") : existing.inquiryDate;
+
+    let nextFollowUps = existing.followUps.map((f) => ({ ...f }));
+    if (patchLead.followUps !== undefined) {
+      nextFollowUps = parseLeadFollowUps(patchLead.followUps);
+    } else {
+      if (patchLead.followUp1 !== undefined) {
+        while (nextFollowUps.length < 1) nextFollowUps.push({ date: "", note: "" });
+        nextFollowUps[0] = { ...nextFollowUps[0], note: patchLead.followUp1 ?? "" };
+      }
+      if (patchLead.followUp2 !== undefined) {
+        while (nextFollowUps.length < 2) nextFollowUps.push({ date: "", note: "" });
+        nextFollowUps[1] = { ...nextFollowUps[1], note: patchLead.followUp2 ?? "" };
+      }
+    }
+
+    const nextFollowUp1 = nextFollowUps[0]?.note ?? "";
+    const nextFollowUp2 = nextFollowUps[1]?.note ?? "";
+    const nextConvertedId = patchLead.convertedPatientId !== undefined
+      ? (patchLead.convertedPatientId ? this.convertId("patients", patchLead.convertedPatientId) : null)
+      : (existing.convertedPatientId ? this.convertId("patients", existing.convertedPatientId) : null);
 
     const { rows } = await pool.query<DbLeadRow>(
       `UPDATE leads
-       SET name = $1, phone = $2, status = $3, source = $4, notes = $5, converted_patient_id = $6
-       WHERE id = $7
-       RETURNING id, name, phone, status, source, notes, created_at, converted_patient_id`,
-      [insertLead.name, insertLead.phone || null, insertLead.status, insertLead.source || "other", insertLead.notes || "", dbPatientId, dbId]
+       SET name = $1, phone = $2, status = $3, source = $4, notes = $5,
+           inquiry_reason = $6, inquiry_date = $7, follow_up_1 = $8, follow_up_2 = $9,
+           follow_ups = $10, converted_patient_id = $11
+       WHERE id = $12
+       RETURNING id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id`,
+      [
+        nextName,
+        nextPhone,
+        nextStatus,
+        nextSource,
+        nextNotes,
+        nextInquiryReason,
+        nextInquiryDate,
+        nextFollowUp1,
+        nextFollowUp2,
+        JSON.stringify(nextFollowUps),
+        nextConvertedId,
+        dbId,
+      ]
     );
     const lead = rows[0] ? mapLead(rows[0]) : undefined;
     if (lead) {

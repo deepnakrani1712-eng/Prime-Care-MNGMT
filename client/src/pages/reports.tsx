@@ -47,6 +47,7 @@ import {
 } from "recharts";
 import type { Bill, Medicine, Expense, Patient } from "@shared/schema";
 import { extractPaginatedData } from "@/lib/utils";
+import { DeletedBillsAudit } from "@/components/deleted-bills-audit";
 import {
   format,
   startOfMonth,
@@ -1076,6 +1077,8 @@ export default function Reports() {
           )}
         </CardContent>
       </Card>
+
+      <DeletedBillsAudit />
     </div>
   );
 }

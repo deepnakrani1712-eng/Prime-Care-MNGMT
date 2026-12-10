@@ -167,6 +167,15 @@ export interface Bill {
   pendingAmount: number;
 }
 
+// Archived snapshot of a bill that was deleted (audit trail)
+export interface DeletedBill extends Bill {
+  paymentStatus: "Paid" | "Partial" | "Pending";
+  deletedAt: string;
+  deletedBy: string;
+  deleteReason: string; // "Bill deleted" | "Patient deleted"
+  payments: Array<{ amount: number; date: string; paymentMode: string }>;
+}
+
 export const insertBillSchema = z.object({
   patientId: z.string().min(1, "Patient is required"),
   date: z.string(),
@@ -302,6 +311,16 @@ export const insertPaymentLedgerSchema = z.object({
 export type InsertPaymentLedger = z.infer<typeof insertPaymentLedgerSchema>;
 
 // Lead Schema
+export interface LeadFollowUp {
+  date: string;
+  note: string;
+}
+
+export const leadFollowUpSchema = z.object({
+  date: z.string().optional().default(""),
+  note: z.string().optional().default(""),
+});
+
 export interface Lead {
   id: string;
   name: string;
@@ -309,12 +328,17 @@ export interface Lead {
   status: "hot" | "warm" | "cold" | "lost" | "converted";
   source: string;
   notes: string | null;
+  inquiryReason: string;
+  inquiryDate: string;
+  followUp1: string;
+  followUp2: string;
+  followUps: LeadFollowUp[];
   createdAt: string;
   convertedPatientId: string | null;
 }
 
 export const insertLeadSchema = z.object({
-  name: z.string().min(1, "Lead name is required"),
+  name: z.string().min(1, "Patient name is required"),
   phone: z.string().optional().nullable().or(z.literal(""))
     .refine((val) => !val || /^\d{10}$/.test(val), {
       message: "Phone number must be exactly 10 digits",
@@ -322,7 +346,30 @@ export const insertLeadSchema = z.object({
   status: z.enum(["hot", "warm", "cold", "lost", "converted"]).default("warm"),
   source: z.string().min(1, "Lead source is required").default("other"),
   notes: z.string().optional().nullable().default(""),
+  inquiryReason: z.string().optional().nullable().default(""),
+  inquiryDate: z.string().optional().nullable().default(""),
+  followUp1: z.string().optional().nullable().default(""),
+  followUp2: z.string().optional().nullable().default(""),
+  followUps: z.array(leadFollowUpSchema).optional().default([]),
   convertedPatientId: z.string().optional().nullable().default(null),
 });
 
+export const updateLeadSchema = z.object({
+  name: z.string().min(1, "Patient name is required").optional(),
+  phone: z.string().optional().nullable().or(z.literal(""))
+    .refine((val) => val === undefined || !val || /^\d{10}$/.test(val), {
+      message: "Phone number must be exactly 10 digits",
+    }),
+  status: z.enum(["hot", "warm", "cold", "lost", "converted"]).optional(),
+  source: z.string().min(1, "Lead source is required").optional(),
+  notes: z.string().optional().nullable(),
+  inquiryReason: z.string().optional().nullable(),
+  inquiryDate: z.string().optional().nullable(),
+  followUp1: z.string().optional().nullable(),
+  followUp2: z.string().optional().nullable(),
+  followUps: z.array(leadFollowUpSchema).optional(),
+  convertedPatientId: z.string().optional().nullable(),
+});
+
 export type InsertLead = z.infer<typeof insertLeadSchema>;
+export type UpdateLead = z.infer<typeof updateLeadSchema>;

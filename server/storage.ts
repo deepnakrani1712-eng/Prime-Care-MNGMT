@@ -10,6 +10,7 @@ import {
   type InsertTreatment,
   type Bill,
   type DeletedBill,
+  type DeletedBillSummary,
   type InsertBill,
   type Expense,
   type InsertExpense,
@@ -86,7 +87,7 @@ export interface IStorage {
   updateBillPayment(id: string, amountPaid: number): Promise<Bill | undefined>;
   updatePatientBillsName(patientId: string, patientName: string): Promise<void>;
   deleteBill(id: string, deletedBy?: string): Promise<boolean>;
-  getDeletedBills(): Promise<DeletedBill[]>;
+  getDeletedBills(): Promise<DeletedBillSummary[]>;
 
   // Expenses
   getExpenses(): Promise<Expense[]>;
@@ -860,22 +861,14 @@ export class PostgresStorage implements IStorage {
     // 3. Delete photo metadata. Photo objects are removed by the route before this method runs.
     await pool.query("DELETE FROM patient_photos WHERE patient_id = $1", [normalizeId(id)]);
 
-    // 4. Archive the patient's bills for the audit trail, then delete the patient
-    // (Cascade will delete bills and visits)
-    const client = await pool.connect();
-    let success = false;
-    try {
-      await client.query("BEGIN");
-      await this.archiveBills(client, "patient_id", dbId, "Patient deleted", deletedBy);
-      const result = await client.query("DELETE FROM patients WHERE id = $1", [dbId]);
-      success = (result.rowCount ?? 0) > 0;
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    // 4. Archive the patient's bills for the audit trail and delete the patient in one atomic
+    // statement (Cascade will delete bills and visits)
+    const result = await pool.query(
+      `WITH archived AS (${this.archiveBillsSql("patient_id")})
+       DELETE FROM patients WHERE id = $1`,
+      [dbId, "Patient deleted", deletedBy]
+    );
+    const success = (result.rowCount ?? 0) > 0;
 
     if (success) {
       this.cache.invalidate("patients");
@@ -1508,16 +1501,14 @@ export class PostgresStorage implements IStorage {
     return bill;
   }
 
-  // Copies bills (and their payment ledger entries, which cascade away with the bill) into deleted_bills.
-  private async archiveBills(
-    client: { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> },
-    where: "id" | "patient_id",
-    dbId: string | number,
-    reason: string,
-    deletedBy: string
-  ): Promise<void> {
-    await client.query(
-      `INSERT INTO deleted_bills (
+  // SQL that copies bills (and their payment ledger entries, which cascade away with the bill)
+  // into deleted_bills. Parameters: $1 = bill id or patient id, $2 = reason, $3 = deleted by.
+  //
+  // It is used as a data-modifying CTE next to the actual delete, so the archive and the delete
+  // run as ONE statement: atomic without BEGIN/COMMIT, and a single round trip to the database
+  // (an explicit transaction costs ~5 round trips, which is slow against a remote Neon instance).
+  private archiveBillsSql(where: "id" | "patient_id"): string {
+    return `INSERT INTO deleted_bills (
          bill_id, patient_id, patient_name, date, treatments, medicines,
          treatment_total, medicine_total, grand_total, discount, final_amount,
          amount_paid, pending_amount, payments, delete_reason, deleted_by
@@ -1530,32 +1521,20 @@ export class PostgresStorage implements IStorage {
                 FROM payment_ledger p WHERE p.bill_id = b.id
               ), '[]'::jsonb),
               $2, $3
-       FROM bills b WHERE b.${where} = $1 AND b.deleted_at IS NULL`,
-      [dbId, reason, deletedBy]
-    );
+       FROM bills b WHERE b.${where} = $1 AND b.deleted_at IS NULL
+       RETURNING 1`;
   }
 
   async deleteBill(id: string, deletedBy = "unknown"): Promise<boolean> {
     await this.waitForReady();
     const dbId = this.convertId("bills", id);
-    const client = await pool.connect();
-    let success = false;
-    try {
-      await client.query("BEGIN");
-      await this.archiveBills(client, "id", dbId, "Bill deleted", deletedBy);
-      // Soft delete: keep the row for records, hide it from every read
-      const result = await client.query(
-        "UPDATE bills SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
-        [dbId]
-      );
-      success = (result.rowCount ?? 0) > 0;
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    // Archive + soft delete in one statement: keep the row for records, hide it from every read
+    const result = await pool.query(
+      `WITH archived AS (${this.archiveBillsSql("id")})
+       UPDATE bills SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+      [dbId, "Bill deleted", deletedBy]
+    );
+    const success = (result.rowCount ?? 0) > 0;
     if (success) {
       this.cache.invalidate("bills");
       this.cache.invalidate("bill:");
@@ -1564,10 +1543,16 @@ export class PostgresStorage implements IStorage {
     return success;
   }
 
-  async getDeletedBills(): Promise<DeletedBill[]> {
+  async getDeletedBills(): Promise<DeletedBillSummary[]> {
     await this.waitForReady();
+    // Summary columns only: the treatments/medicines/payments JSON is the bulk of each row
+    // and the audit table never shows it.
     const { rows } = await pool.query(
-      "SELECT * FROM deleted_bills ORDER BY deleted_at DESC"
+      `SELECT bill_id, patient_id, patient_name, date, treatment_total, medicine_total,
+              grand_total, discount, final_amount, amount_paid, pending_amount,
+              delete_reason, deleted_by, deleted_at
+       FROM deleted_bills
+       ORDER BY deleted_at DESC`
     );
     return rows.map((row) => {
       const finalAmount = Number(row.final_amount) || Number(row.grand_total) || 0;
@@ -1580,8 +1565,6 @@ export class PostgresStorage implements IStorage {
         patientId: row.patient_id ? String(row.patient_id) : "",
         patientName: row.patient_name,
         date: row.date,
-        treatments: row.treatments,
-        medicines: row.medicines,
         treatmentTotal: Number(row.treatment_total),
         medicineTotal: Number(row.medicine_total),
         grandTotal: Number(row.grand_total),
@@ -1593,7 +1576,6 @@ export class PostgresStorage implements IStorage {
         deletedAt: new Date(row.deleted_at).toISOString(),
         deletedBy: row.deleted_by,
         deleteReason: row.delete_reason,
-        payments: row.payments ?? [],
       };
     });
   }
@@ -2094,24 +2076,42 @@ export class PostgresStorage implements IStorage {
 
   async updateLead(id: string, patchLead: UpdateLead): Promise<Lead | undefined> {
     await this.waitForReady();
-    const existing = await this.getLead(id);
-    if (!existing) {
-      return undefined;
+    const dbId = this.convertId("leads", id);
+
+    // Build the SET clause from only the fields that were sent, so a cell edit is a single
+    // UPDATE. This used to SELECT the row first to merge it and then rewrite every column,
+    // i.e. two round trips per edit against a remote database.
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const setColumn = (column: string, value: unknown) => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}`);
+    };
+
+    if (patchLead.name !== undefined) setColumn("name", patchLead.name);
+    if (patchLead.phone !== undefined) setColumn("phone", patchLead.phone || null);
+    if (patchLead.status !== undefined) setColumn("status", patchLead.status);
+    if (patchLead.source !== undefined) setColumn("source", patchLead.source || "other");
+    if (patchLead.notes !== undefined) setColumn("notes", patchLead.notes ?? "");
+    if (patchLead.inquiryReason !== undefined) setColumn("inquiry_reason", patchLead.inquiryReason ?? "");
+    if (patchLead.inquiryDate !== undefined) setColumn("inquiry_date", patchLead.inquiryDate ?? "");
+    if (patchLead.convertedPatientId !== undefined) {
+      setColumn(
+        "converted_patient_id",
+        patchLead.convertedPatientId ? this.convertId("patients", patchLead.convertedPatientId) : null
+      );
     }
 
-    const dbId = this.convertId("leads", id);
-    const nextName = patchLead.name !== undefined ? patchLead.name : existing.name;
-    const nextPhone = patchLead.phone !== undefined ? (patchLead.phone || null) : existing.phone;
-    const nextStatus = patchLead.status !== undefined ? patchLead.status : existing.status;
-    const nextSource = patchLead.source !== undefined ? (patchLead.source || "other") : existing.source;
-    const nextNotes = patchLead.notes !== undefined ? (patchLead.notes ?? "") : (existing.notes || "");
-    const nextInquiryReason = patchLead.inquiryReason !== undefined ? (patchLead.inquiryReason ?? "") : existing.inquiryReason;
-    const nextInquiryDate = patchLead.inquiryDate !== undefined ? (patchLead.inquiryDate ?? "") : existing.inquiryDate;
-
-    let nextFollowUps = existing.followUps.map((f) => ({ ...f }));
+    let nextFollowUps: LeadFollowUp[] | undefined;
     if (patchLead.followUps !== undefined) {
       nextFollowUps = parseLeadFollowUps(patchLead.followUps);
-    } else {
+    } else if (patchLead.followUp1 !== undefined || patchLead.followUp2 !== undefined) {
+      // Callers that only send the flat follow-up columns: merge into the stored follow-ups.
+      const existing = await this.getLead(id);
+      if (!existing) {
+        return undefined;
+      }
+      nextFollowUps = existing.followUps.map((f) => ({ ...f }));
       if (patchLead.followUp1 !== undefined) {
         while (nextFollowUps.length < 1) nextFollowUps.push({ date: "", note: "" });
         nextFollowUps[0] = { ...nextFollowUps[0], note: patchLead.followUp1 ?? "" };
@@ -2121,34 +2121,23 @@ export class PostgresStorage implements IStorage {
         nextFollowUps[1] = { ...nextFollowUps[1], note: patchLead.followUp2 ?? "" };
       }
     }
+    if (nextFollowUps) {
+      setColumn("follow_ups", JSON.stringify(nextFollowUps));
+      setColumn("follow_up_1", nextFollowUps[0]?.note ?? "");
+      setColumn("follow_up_2", nextFollowUps[1]?.note ?? "");
+    }
 
-    const nextFollowUp1 = nextFollowUps[0]?.note ?? "";
-    const nextFollowUp2 = nextFollowUps[1]?.note ?? "";
-    const nextConvertedId = patchLead.convertedPatientId !== undefined
-      ? (patchLead.convertedPatientId ? this.convertId("patients", patchLead.convertedPatientId) : null)
-      : (existing.convertedPatientId ? this.convertId("patients", existing.convertedPatientId) : null);
+    if (sets.length === 0) {
+      return this.getLead(id);
+    }
 
+    params.push(dbId);
     const { rows } = await pool.query<DbLeadRow>(
       `UPDATE leads
-       SET name = $1, phone = $2, status = $3, source = $4, notes = $5,
-           inquiry_reason = $6, inquiry_date = $7, follow_up_1 = $8, follow_up_2 = $9,
-           follow_ups = $10, converted_patient_id = $11
-       WHERE id = $12
+       SET ${sets.join(", ")}
+       WHERE id = $${params.length}
        RETURNING id, name, phone, status, source, notes, inquiry_reason, inquiry_date, follow_up_1, follow_up_2, follow_ups, created_at, converted_patient_id`,
-      [
-        nextName,
-        nextPhone,
-        nextStatus,
-        nextSource,
-        nextNotes,
-        nextInquiryReason,
-        nextInquiryDate,
-        nextFollowUp1,
-        nextFollowUp2,
-        JSON.stringify(nextFollowUps),
-        nextConvertedId,
-        dbId,
-      ]
+      params
     );
     const lead = rows[0] ? mapLead(rows[0]) : undefined;
     if (lead) {

@@ -224,6 +224,8 @@ export default function BillingManage() {
       queryClient.invalidateQueries({ queryKey: ["/api/medicines"] });
       // The deleted bill's payments drop out of revenue figures
       queryClient.invalidateQueries({ queryKey: ["/api/payment-ledgers"] });
+      // The audit list on the Reports page is loaded on demand and cached; mark it stale
+      queryClient.invalidateQueries({ queryKey: ["/api/bills-deleted"] });
       toast({
         title: "Bill Deleted",
         description: "Bill has been removed successfully.",

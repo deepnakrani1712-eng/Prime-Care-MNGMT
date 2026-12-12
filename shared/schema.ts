@@ -176,6 +176,10 @@ export interface DeletedBill extends Bill {
   payments: Array<{ amount: number; date: string; paymentMode: string }>;
 }
 
+// What the audit list API returns: the line-item JSON (treatments, medicines, payments) stays in
+// the deleted_bills table but is not sent, since the audit table only shows the summary columns.
+export type DeletedBillSummary = Omit<DeletedBill, "treatments" | "medicines" | "payments">;
+
 export const insertBillSchema = z.object({
   patientId: z.string().min(1, "Patient is required"),
   date: z.string(),

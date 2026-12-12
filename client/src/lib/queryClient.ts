@@ -1,5 +1,5 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
-import type { Bill } from "@shared/schema";
+import type { Bill, Lead } from "@shared/schema";
 
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
@@ -64,6 +64,18 @@ export function updateCachedBills(update: (bills: Bill[]) => Bill[]) {
     if (!old) return old; // Not loaded yet; it will be fetched fresh when first needed
     if (Array.isArray(old)) return update(old);
     const page = old as { data?: Bill[] };
+    const data = update(page.data ?? []);
+    return { ...page, data, total: data.length };
+  });
+}
+
+// Same idea for the CRM lead sheet: every cell edit used to refetch the whole
+// lead list. Patch the cached list instead so a save costs one small PATCH.
+export function updateCachedLeads(update: (leads: Lead[]) => Lead[]) {
+  queryClient.setQueryData(["/api/leads"], (old: unknown) => {
+    if (!old) return old;
+    if (Array.isArray(old)) return update(old);
+    const page = old as { data?: Lead[] };
     const data = update(page.data ?? []);
     return { ...page, data, total: data.length };
   });
